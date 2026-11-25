@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <title>设备监控大盘</title>
+    <script src="/chart.umd.min.js"></script>
+    <style>
+        .device { padding:12px; margin:8px; background:#0d6efd; color:white; display:inline-block; border-radius:8px; cursor:pointer; }
+        .app-tab { padding:5px 5px; margin:5px; background:#eee; display:inline-block; cursor:pointer; border-radius:6px; }
+        .app-tab.active { background:#0d6efd; color:white; }
+        .chart { margin:10px 0; height:360px; }
+        .stats { background:#f8f9fa; border-radius:8px; margin:10px 0; }
+    </style>
+</head>
+<body>
+    <div id="device-list">
+        {% for d in devices %}
+            <div class="device" onclick="showApps('{{d.ip}}')">{{d.ip}}</div>
+        {% endfor %}
+    </div>
+
+    <div id="app-container" style="display:none;">
+        <h4>设备：<span id="device-ip"></span></h4>
+        <div id="app-tabs"></div>
+        <div class="stats" id="stats-info"></div>
+
+        <div id="charts-app" style="display:none;">
+            <div class="chart"><canvas id="chartCpu"></canvas></div>
+            <div class="chart"><canvas id="chartMem"></canvas></div>
+            <div class="chart"><canvas id="chartFd"></canvas></div>
+            <div class="chart"><canvas id="chartRun"></canvas></div>
+            <div class="chart"><canvas id="chartLog"></canvas></div>
+        </div>
+
+        <div id="charts-cpu" style="display:none;">
+            <div class="chart"><canvas id="chartTotalCpu"></canvas></div>
+        </div>
+
+        <div id="charts-mem" style="display:none;">
+            <div class="chart"><canvas id="chartTotalMem"></canvas></div>
+        </div>
+
+        <div id="charts-load" style="display:none;">
+            <div class="chart"><canvas id="chartTotalLoad"></canvas></div>
+        </div>
+
+        <div id="charts-disk" style="display:none;">
+            <div class="chart"><canvas id="chartTotalDisk"></canvas></div>
+        </div>
+    </div>
+
+<script>
+    const apps = {{ apps | tojson }};
+    let currentIp = "";
+    let charts = {};
+
+    function showApps(ip) {
+        currentIp = ip;
+        document.getElementById("device-ip").innerText = ip;
+        document.getElementById("device-list").style.display = "none";
+        document.getElementById("app-container").style.display = "block";
+
+        let tabHtml = `
+            <div class="app-tab" onclick="loadData('总CPU', this)">总CPU</div>
+            <div class="app-tab" onclick="loadData('总MEM', this)">总MEM</div>
+            <div class="app-tab" onclick="loadData('总LOAD', this)">总LOAD</div>
+            <div class="app-tab" onclick="loadData('总DISK', this)">总DISK</div>
+        `;
+        document.getElementById("app-tabs").innerHTML = tabHtml;
+        loadData('总CPU', document.querySelector(".app-tab"));
+
+        // 按设备实际采集到的 APP 渲染图标（没运行过的 APP 不显示）
+        fetch(`/apps/${ip}`)
+            .then(res => res.json())
+            .then(res => {
+                const tabs = document.getElementById("app-tabs");
+                (res.apps || []).forEach(a => {
+                    tabs.innerHTML += `<div class="app-tab" onclick="loadData('${a.name}', this)">${a.name}</div>`;
+                });
+                if (!res.apps || res.apps.length === 0) {
+                    tabs.innerHTML += '<span style="color:#888;padding:0 5px;">（该设备暂无 APP 采集数据）</span>';
+                }
+            });
+    }
+
+    function loadData(appName, dom) {
+        document.querySelectorAll(".app-tab").forEach(t => t.classList.remove("active"));
+        dom.classList.add("active");
+
+        // 隐藏所有图表
+        document.getElementById("charts-app").style.display = "none";
+        document.getElementById("charts-cpu").style.display = "none";
+        document.getElementById("charts-mem").style.display = "none";
+        document.getElementById("charts-load").style.display = "none";
+        document.getElementById("charts-disk").style.display = "none";
+        // 销毁旧图
+        Object.keys(charts).forEach(k => { if(charts[k]) charts[k].destroy(); });
+        charts = {};
+
+        fetch(`/data/${currentIp}/${appName}`)
+            .then(res => res.json())
+            .then(res => {
+                // 后端在"数据源下缺该设备库/查询失败"时返回无 type 的空响应，
+                // 此处显式提示，避免图表区静默空白难以排查
+                if (!res.type) {
+                    document.getElementById("stats-info").innerHTML =
+                        '<span style="color:#dc3545">' +
+                        (res.error ? "加载失败：" + res.error
+                                   : "未取到数据，请确认当前数据源下存在该设备的数据库文件") +
+                        "</span>";
+                    return;
+                }
+                showStats(res.stats);
+
+                if (res.type === "cpu_total") {
+                    document.getElementById("charts-cpu").style.display = "block";
+                    drawTotalCpu(res.data);
+                } else if (res.type === "mem_total") {
+                    document.getElementById("charts-mem").style.display = "block";
+                    drawTotalMem(res.data);
+                } else if (res.type === "load_total") {
+                    document.getElementById("charts-load").style.display = "block";
+                    drawTotalLoad(res.data);
+                } else if (res.type === "disk_total") {
+                    document.getElementById("charts-disk").style.display = "block";
+                    drawTotalDisk(res.data, res.disks);
+                } else {
+                    document.getElementById("charts-app").style.display = "block";
+                    drawAppCharts(res.data);
+                }
+            });
+    }
+
+    // 绘制 APP 四张图
+    function drawAppCharts(data) {
+        drawChart("chartCpu", "CPU 占用率 (%)", data, "cpu", "#dc3545", true);
+        drawChart("chartMem", "内存占用 (KB)", data, "mem", "#0d6efd",  false);
+        drawChart("chartFd", "句柄数量", data, "fd", "#6c757d", false);
+        drawChart("chartRun", "Run日志大小 (KB)", data, "run", "#28a745", true);
+        drawChart("chartLog", "Log日志大小 (KB)", data, "log", "#ffc107", false);
+    }
+
+    // 绘制 总CPU（7条线）
+    function drawTotalCpu(data) {
+        const ctx = document.getElementById("chartTotalCpu").getContext("2d");
+        charts.cpu = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels: data.map(d => d.time),
+                datasets: [
+                    { label: "usr", data: data.map(d=>d.usr), borderColor:"#dc3545", fill:false, tension:0.2 },
+                    { label: "sys", data: data.map(d=>d.sys), borderColor:"#0d6efd", fill:false, tension:0.2 },
+                    { label: "nic", data: data.map(d=>d.nic), borderColor:"#28a745", fill:false, tension:0.2 },
+                    { label: "idle", data: data.map(d=>d.idle), borderColor:"#6c757d", fill:false, tension:0.2 },
+                    { label: "io",  data: data.map(d=>d.io),  borderColor:"#fd7e14", fill:false, tension:0.2 },
+                    { label: "irq", data: data.map(d=>d.irq), borderColor:"#20c997", fill:false, tension:0.2 },
+                    { label: "sirq",data: data.map(d=>d.sirq),borderColor:"#6610f2", fill:false, tension:0.2 }
+                ]
+            },
+            options: getChartOptions("总CPU各类占用率 (%)")
+        });
+    }
+
+    // 绘制 总MEM available
+    function drawTotalMem(data) {
+        drawChart("chartTotalMem", "总内存占用(%)", data, "used", "#0d6efd", false);
+    }
+
+    // 绘制总负载（3条线：1分钟、5分钟、15分钟）
+    function drawTotalLoad(data) {
+        const ctx = document.getElementById("chartTotalLoad").getContext("2d");
+        charts.load = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels: data.map(d => d.time),
+                datasets: [
+                    { label: "1分钟负载", data: data.map(d=>d.one_min), borderColor:"#dc3545", fill:false, tension:0.2 },
+                    { label: "5分钟负载", data: data.map(d=>d.five_min), borderColor:"#0d6efd", fill:false, tension:0.2 },
+                    { label: "15分钟负载", data: data.map(d=>d.fifteen_min), borderColor:"#28a745", fill:false, tension:0.2 }
+                ]
+            },
+            options: getChartOptions("系统总负载（1/5/15分钟）")
+        });
+    }
+
+    // 绘制 总磁盘（自适应折线条数，不同设备磁盘数量不同）
+    function drawTotalDisk(data, disks) {
+        const ctx = document.getElementById("chartTotalDisk").getContext("2d");
+        // 预定义颜色列表，自动循环使用
+        const colors = ["#e63946", "#457b9d", "#2a9d8f", "#f4a261", "#9c6644",
+                        "#800080", "#1d3557", "#ffb703", "#007f5f", "#e07a5f",
+                        "#6a0dad", "#1982c4", "#bc4749", "#38b000", "#7209b7",
+                        "#f77f00", "#023e8a", "#06d6a0", "#ef476f", "#118ab2"];
+
+        // 根据后端返回的磁盘信息动态生成 datasets
+        const datasets = disks.map((d, i) => ({
+            label: d.mount,  // 使用挂载点作为图例名称
+            data: data.map(item => item[`disk_${d.seq}`]),
+            borderColor: colors[i % colors.length],
+            fill: false,
+            tension: 0.2
+        }));
+
+        charts.cpu = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels: data.map(item => item.time),
+                datasets: datasets
+            },
+            options: getChartOptions("总磁盘")
+        });
+    }
+
+    // 通用绘图
+    function drawChart(id, label, data, key, color, beginAtZero) {
+        const ctx = document.getElementById(id).getContext("2d");
+        charts[id] = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels: data.map(d => d.time),
+                datasets: [{
+                    label: label,
+                    data: data.map(d => d[key]),
+                    borderColor: color,
+                    backgroundColor: color + "22",
+                    fill: false,
+                    tension: 0.2
+                }]
+            },
+            options: getChartOptions(label, beginAtZero)
+        });
+    }
+
+    // 图表配置（时间斜着显示）
+    // 性能：关掉入场动画、平时不画数据点（悬停才显示），几千个点时出图明显更快
+    function getChartOptions(label, beginAtZero) {
+        return {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            normalized: true,
+            elements: {
+                point: { radius: 0, hoverRadius: 4, hitRadius: 8 },
+                line: { borderWidth: 1.5 }
+            },
+            interaction: { mode: "index", intersect: false },
+            plugins: { title: { display: true, text: label } },
+            scales: {
+                x: { ticks: { maxRotation: 45, minRotation: 45, size: 10 } },
+                y: {
+                    beginAtZero: beginAtZero,  // 这里控制是否从0开始
+                    ticks: { autoSkip: true }
+                }
+            }
+        }
+    }
+
+    // 统计信息
+    function showStats(s) {
+        if (s.desc) {
+            document.getElementById("stats-info").innerHTML = `<h4>${s.desc}</h4>`;
+            return;
+        }
+        document.getElementById("stats-info").innerHTML = `
+<h4>重启情况：${s.pid_count}&nbsp;&nbsp;&nbsp;&nbsp;CPU：初始 ${s.cpu_first||'-'} | 结束 ${s.cpu_last||'-'} | 最大 ${s.cpu_max||'-'} | 最小 ${s.cpu_min||'-'} | 平均 ${s.cpu_avg||'-'} | 超标点数 ${s.cpu_over||0}&nbsp;&nbsp;&nbsp;&nbsp;内存：初始 ${s.mem_first||'-'} | 结束 ${s.mem_last||'-'} | 最大 ${s.mem_max||'-'} | 最小 ${s.mem_min||'-'} | 平均 ${s.mem_avg||'-'} | 高低差 ${s.mem_diff||'-'} | 始终增长 ${s.mem_add||'-'}</h4>        `;
+    }
+</script>
+</body>
+</html>

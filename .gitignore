@@ -1,0 +1,26 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ===== 运行期数据（db / log / history / report 全在 data/ 下，可整体删除）=====
+/data/
+/run.stop
+
+# ===== 配置含 SSH 明文密码，只提交 config.example.json =====
+config.json
+
+# ===== 打包产物 =====
+/build/
+/dist/
+*.exe
+
+# ===== 工具 / IDE =====
+.trae-html-share-packages/
+.idea/
+.vscode/
+
+# ===== 本地临时脚本（不上传）=====
+_tmp_*.py

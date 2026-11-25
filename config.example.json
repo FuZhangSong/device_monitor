@@ -1,0 +1,362 @@
+{
+    "storage_disk": "D:\\9longtime\\cpulog",
+    "disk_usage_threshold": 90,
+    "download_concurrency": 3,
+    "concurrency": 3,
+    "webhook_url": "",
+    "mem_push_daily_limit": 3,
+    "collect_interval_min": 15,
+    "total_rounds": 288,
+    "history_rounds": 3,
+    "ssh_retry_interval_sec": 30,
+    "ssh_max_retry": 3,
+    "cpu_warning_threshold": 20,
+    "container_cpu_warning_threshold": 10,
+    "mem_usage_threshold": 85,
+    "mem_diff_threshold": 1,
+    "device_disk_usage_threshold": 90,
+    "device_disk_growth_threshold": 5,
+    "device_disk_full_rounds": 2,
+    "log_download_interval_hours": 3,
+    "web_port": 5000,
+    "devices": [
+        {
+            "ip": "192.168.81.101",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.102",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.103",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.104",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.105",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.106",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.107",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.108",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.109",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.110",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.111",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.112",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.113",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.114",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.115",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.116",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.117",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.118",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.119",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.120",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.121",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.122",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.123",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        },
+        {
+            "ip": "192.168.81.124",
+            "port": 8888,
+            "username": "yxadmin",
+            "password": "XLDZ@root123",
+            "device_type": "IFT"
+        }
+    ],
+    "apps": [
+        {
+            "name": "CAPcollect",
+            "type": "配电"
+        },
+        {
+            "name": "DTAnalyzer",
+            "type": "配电"
+        },
+        {
+            "name": "DTTCtrl",
+            "type": "配电"
+        },
+        {
+            "name": "EssCollect",
+            "type": "配电"
+        },
+        {
+            "name": "FLAnalyzer",
+            "type": "配电"
+        },
+        {
+            "name": "IEC101",
+            "type": "配电"
+        },
+        {
+            "name": "IEC104",
+            "type": "配电"
+        },
+        {
+            "name": "LVLVRe",
+            "type": "配电"
+        },
+        {
+            "name": "MQTTIot",
+            "type": "配电"
+        },
+        {
+            "name": "OLVR",
+            "type": "配电"
+        },
+        {
+            "name": "PCSwitch",
+            "type": "配电"
+        },
+        {
+            "name": "SFulse",
+            "type": "配电"
+        },
+        {
+            "name": "SVGcollect",
+            "type": "配电"
+        },
+        {
+            "name": "SensorGW",
+            "type": "配电"
+        },
+        {
+            "name": "SwitchCollect",
+            "type": "配电"
+        },
+        {
+            "name": "TOTLP",
+            "type": "配电"
+        },
+        {
+            "name": "unisdk",
+            "type": "配电"
+        },
+        {
+            "name": "pqAnalyzer",
+            "type": "配电"
+        },
+        {
+            "name": "acMeter",
+            "type": "营销"
+        },
+        {
+            "name": "btManager",
+            "type": "营销"
+        },
+        {
+            "name": "ccoRouter",
+            "type": "营销"
+        },
+        {
+            "name": "comMonitor",
+            "type": "营销"
+        },
+        {
+            "name": "comScheduler",
+            "type": "营销"
+        },
+        {
+            "name": "dbCenter",
+            "type": "营销"
+        },
+        {
+            "name": "demAmr",
+            "type": "营销"
+        },
+        {
+            "name": "desktopGui",
+            "type": "营销"
+        },
+        {
+            "name": "iotManager",
+            "type": "营销"
+        },
+        {
+            "name": "mapManager",
+            "type": "营销"
+        },
+        {
+            "name": "puAmr",
+            "type": "营销"
+        },
+        {
+            "name": "stAmr",
+            "type": "营销"
+        },
+        {
+            "name": "rspSample",
+            "type": "营销"
+        },
+        {
+            "name": "scsMonitor",
+            "type": "营销"
+        },
+        {
+            "name": "secReinf",
+            "type": "营销"
+        },
+        {
+            "name": "secResManager",
+            "type": "营销"
+        },
+        {
+            "name": "smiOS",
+            "type": "营销"
+        },
+        {
+            "name": "taskManager",
+            "type": "营销"
+        },
+        {
+            "name": "uartManager",
+            "type": "营销"
+        },
+        {
+            "name": "wirelessDCM",
+            "type": "营销"
+        },
+        {
+            "name": "loadCtrller",
+            "type": "营销"
+        },
+        {
+            "name": "lcMonitor",
+            "type": "营销"
+        },
+        {
+            "name": "monitorctlSer",
+            "type": "营销"
+        },
+        {
+            "name": "ResMonitor",
+            "type": "营销"
+        }
+    ]
+}

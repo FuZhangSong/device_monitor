@@ -1,0 +1,12 @@
+# 依赖统一维护在 requirements.txt，本文件只放工具配置，避免两份清单漂移。
+
+[tool.ruff]
+line-length = 100
+target-version = "py38"
+# 运行期数据（data/）与打包产物（build/、dist/）不做检查
+extend-exclude = ["data", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+# 既有代码存在较多长行，先关闭 E501，逐步治理后再打开
+ignore = ["E501"]
