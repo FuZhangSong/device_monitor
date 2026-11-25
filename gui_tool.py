@@ -3,9 +3,9 @@
 """
 设备监控可视化工具
 - 管理设备SSH信息（直接保存到 config.json）
-- 按钮：开始监控 / 接续监控 / 全部分析 / 数据趋势 / 测试报告 / CPU加压
+- 按钮：开始监控 / 接续监控 / 全部分析 / 数据趋势 / 测试报告 / CPU加压 / 前置操作 / 循环重启
 - 监控可与「分析」「数据趋势」并行运行；「测试报告」为独占任务
-- 运行日志按任务分标签页：监控 / 分析 / 数据趋势 / 测试报告 / CPU加压 / 前置操作，各自独立停止
+- 运行日志按任务分标签页：监控 / 分析 / 数据趋势 / 测试报告 / CPU加压 / 前置操作 / 循环重启，各自独立停止
 - 数据源选择：留空使用当前 db，填写则使用 history 下对应的历史库
 - 可打包为 exe（PyInstaller）
 """
@@ -24,6 +24,7 @@ import webbrowser
 import gc
 import atexit
 import json
+import random
 import sqlite3
 import time
 from datetime import datetime
@@ -36,7 +37,7 @@ from app.config import (DEFAULT_CONFIG, get_collect_interval_minutes, get_concur
                         get_mem_push_limit, get_mem_usage_threshold, get_storage_disk,
                         get_total_rounds, get_web_port, load_config_or_default as load_config,
                         save_config)
-from app.notify import mask_webhook_url, send_test_message, webhook_tail
+from app.notify import mask_webhook_url, send_test_message, send_wecom_text, webhook_tail
 from app.paths import (BASE_DIR, CONFIG_FILE, DATA_DIR, DB_DIR, HISTORY_DIR, LOG_DIR,
                    REPORT_HTML_DIR, STOP_FLAG_FILE, ensure_dir)
 from app.iputil import normalize_ip
@@ -1600,19 +1601,199 @@ class PreProcessDialog(tk.Toplevel):
         self.destroy()
 
 
+# ===================== 循环重启对话框 =====================
+class LoopRebootDialog(tk.Toplevel):
+    """循环重启参数对话框
+
+    每一轮流程：采集全部 APP 的 PID 并入库 → reboot → 等待「重启后等待时间」
+              → 重连设备 → 再次采集 PID 并入库 → 与上一次比对
+              → 等待「下一轮重启间隔」→ 进入下一轮。
+
+    参数约束：
+    - 总轮次：默认 1，范围 1~10000，执行完自动停止；
+    - 重启后等待时间：整数秒，默认 150，最小 150，最大 3600，不允许为空；
+    - 下一轮重启间隔：固定值 / 随机值二选一
+      固定值默认 60，范围 1~3600；
+      随机值两个输入框默认 60~120，范围 1~3600，左值必须小于右值。
+    """
+
+    DEFAULT_ROUNDS = 1
+    MIN_ROUNDS = 1
+    MAX_ROUNDS = 10000
+    DEFAULT_WAIT = 150
+    MIN_WAIT = 150
+    MAX_WAIT = 3600
+    DEFAULT_FIXED = 60
+    DEFAULT_RANDOM_MIN = 60
+    DEFAULT_RANDOM_MAX = 120
+    MIN_INTERVAL = 1
+    MAX_INTERVAL = 3600
+
+    def __init__(self, parent, devices=None):
+        super().__init__(parent)
+        self.title("循环重启")
+        self.configure(bg=THEME["bg"])
+        self.result = None
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        device_count = len(devices or [])
+        width, height = 470, 405
+        self.update_idletasks()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        self.geometry(f"{width}x{height}+{px + (pw - width) // 2}+{py + (ph - height) // 2}")
+
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill=tk.BOTH, expand=True)
+        frame.columnconfigure(1, weight=1)
+
+        tk.Label(frame, text=f"目标：全部设备（共 {device_count} 台）",
+                 bg=THEME["bg"], fg=THEME["text"], font=(FONT_FAMILY, 10, "bold"),
+                 anchor=tk.W).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+
+        # ---------- 总轮次：执行完自动停止 ----------
+        ttk.Label(frame, text="总轮次:").grid(row=1, column=0, sticky=tk.W, pady=(14, 4))
+        self._entry_rounds = ttk.Entry(frame, width=12)
+        self._entry_rounds.insert(0, str(self.DEFAULT_ROUNDS))
+        self._entry_rounds.grid(row=1, column=1, sticky=tk.W, padx=(10, 0), pady=(14, 4))
+        ttk.Label(frame, text=f"{self.MIN_ROUNDS}~{self.MAX_ROUNDS}",
+                  style="Muted.TLabel").grid(row=1, column=2, sticky=tk.W,
+                                             padx=(8, 0), pady=(14, 4))
+
+        # ---------- 重启后等待时间 ----------
+        ttk.Label(frame, text="重启后等待时间(s):").grid(
+            row=2, column=0, sticky=tk.W, pady=4)
+        self._entry_wait = ttk.Entry(frame, width=12)
+        self._entry_wait.insert(0, str(self.DEFAULT_WAIT))
+        self._entry_wait.grid(row=2, column=1, sticky=tk.W, padx=(10, 0), pady=4)
+        ttk.Label(frame, text=f"{self.MIN_WAIT}~{self.MAX_WAIT}",
+                  style="Muted.TLabel").grid(row=2, column=2, sticky=tk.W,
+                                             padx=(8, 0), pady=4)
+
+        ttk.Separator(frame, orient=tk.HORIZONTAL).grid(
+            row=3, column=0, columnspan=3, sticky=tk.EW, pady=12)
+
+        # ---------- 下一轮重启间隔：固定值 / 随机值（单位跟在文字后） ----------
+        tk.Label(frame, text="下一轮重启间隔", bg=THEME["bg"], fg=THEME["text"],
+                 font=(FONT_FAMILY, 10, "bold"), anchor=tk.W).grid(
+            row=4, column=0, columnspan=3, sticky=tk.W)
+
+        self._var_mode = tk.StringVar(value="fixed")
+        ChoiceIcon(frame, text="固定值(s)", variable=self._var_mode, value="fixed",
+                   bg=THEME["bg"], shape="square", command=self._sync_state).grid(
+            row=5, column=0, sticky=tk.W, pady=(10, 4))
+        self._entry_fixed = ttk.Entry(frame, width=12)
+        self._entry_fixed.insert(0, str(self.DEFAULT_FIXED))
+        self._entry_fixed.grid(row=5, column=1, columnspan=2,
+                              sticky=tk.W, padx=(10, 0), pady=(10, 4))
+
+        ChoiceIcon(frame, text="随机值(s)", variable=self._var_mode, value="random",
+                   bg=THEME["bg"], shape="square", command=self._sync_state).grid(
+            row=6, column=0, sticky=tk.W, pady=4)
+        rand_wrap = ttk.Frame(frame)
+        rand_wrap.grid(row=6, column=1, columnspan=2, sticky=tk.W, padx=(10, 0), pady=4)
+        self._entry_rand_min = ttk.Entry(rand_wrap, width=8)
+        self._entry_rand_min.insert(0, str(self.DEFAULT_RANDOM_MIN))
+        self._entry_rand_min.pack(side=tk.LEFT)
+        ttk.Label(rand_wrap, text="~", style="Muted.TLabel").pack(side=tk.LEFT, padx=6)
+        self._entry_rand_max = ttk.Entry(rand_wrap, width=8)
+        self._entry_rand_max.insert(0, str(self.DEFAULT_RANDOM_MAX))
+        self._entry_rand_max.pack(side=tk.LEFT)
+
+        ttk.Label(frame,
+                  text=(f"共执行「总轮次」次后自动停止，范围 {self.MIN_ROUNDS}~{self.MAX_ROUNDS}；"
+                        f"等待时间 {self.MIN_WAIT}~{self.MAX_WAIT}s；"
+                        f"间隔 {self.MIN_INTERVAL}~{self.MAX_INTERVAL}s，"
+                        "随机间隔的左值必须小于右值。"),
+                  style="Muted.TLabel", wraplength=420, justify=tk.LEFT).grid(
+            row=7, column=0, columnspan=3, sticky=tk.W, pady=(10, 0))
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=8, column=0, columnspan=3, pady=(14, 0))
+        ttk.Button(btn_frame, text="确认", style="Primary.TButton", width=10,
+                   command=self._on_ok).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="取消", width=10,
+                   command=self.destroy).pack(side=tk.LEFT, padx=5)
+
+        self.bind("<Return>", lambda e: self._on_ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        # ChoiceIcon 点击会写 variable，这里再监听一次，确保两种方式切换都能同步置灰
+        self._var_mode.trace_add("write", lambda *a: self._sync_state())
+        self._sync_state()
+
+    def _sync_state(self):
+        """未选中的那一组间隔输入框置灰"""
+        fixed = self._var_mode.get() == "fixed"
+        self._entry_fixed.configure(state=tk.NORMAL if fixed else tk.DISABLED)
+        rand_state = tk.DISABLED if fixed else tk.NORMAL
+        self._entry_rand_min.configure(state=rand_state)
+        self._entry_rand_max.configure(state=rand_state)
+
+    @staticmethod
+    def _read_int(entry, label, minimum, maximum):
+        """读取并校验整数输入；不合法时抛 ValueError（消息直接用于提示）"""
+        raw = entry.get().strip()
+        if not raw:
+            raise ValueError(f"{label}不能为空")
+        try:
+            value = int(raw)
+        except ValueError:
+            raise ValueError(f"{label}必须是整数") from None
+        if value < minimum:
+            raise ValueError(f"{label}不能小于 {minimum}")
+        if value > maximum:
+            raise ValueError(f"{label}不能大于 {maximum}")
+        return value
+
+    def _on_ok(self):
+        try:
+            rounds = self._read_int(self._entry_rounds, "总轮次",
+                                    self.MIN_ROUNDS, self.MAX_ROUNDS)
+            wait = self._read_int(self._entry_wait, "重启后等待时间",
+                                  self.MIN_WAIT, self.MAX_WAIT)
+            if self._var_mode.get() == "fixed":
+                fixed = self._read_int(self._entry_fixed, "固定间隔",
+                                       self.MIN_INTERVAL, self.MAX_INTERVAL)
+                result = {"rounds": rounds, "wait": wait, "mode": "fixed",
+                          "interval_fixed": fixed,
+                          "interval_min": fixed, "interval_max": fixed}
+            else:
+                low = self._read_int(self._entry_rand_min, "随机间隔左值",
+                                     self.MIN_INTERVAL, self.MAX_INTERVAL)
+                high = self._read_int(self._entry_rand_max, "随机间隔右值",
+                                      self.MIN_INTERVAL, self.MAX_INTERVAL)
+                if low >= high:
+                    raise ValueError("随机间隔的左值必须小于右值")
+                result = {"rounds": rounds, "wait": wait, "mode": "random",
+                          "interval_fixed": None,
+                          "interval_min": low, "interval_max": high}
+        except ValueError as e:
+            messagebox.showwarning("提示", str(e), parent=self)
+            return
+
+        self.result = result
+        self.destroy()
+
+
 # ===================== 主界面 =====================
 class App(tk.Tk):
     MAX_LOG_LINES = 800
 
     # 日志标签页：key -> 页标题（每个任务独占一页，互不混排）
+    # 「前置操作」与「循环重启」共用一页，统一叫「综合日志」
     LOG_CHANNELS = (
         ("monitor", "监控"),
         ("analyze", "分析"),
         ("web", "数据趋势"),
         ("report", "测试报告"),
         ("stress", "CPU加压"),
-        ("preprocess", "前置操作"),
+        ("preprocess", "综合日志"),
     )
+    # 任务 key -> 日志页 key：循环重启没有独立页，输出到「综合日志」
+    CHANNEL_ALIASES = {"reboot": "preprocess"}
     # 所有可启动的任务 key（report 与其余任务互斥，但日志自成独立标签页）
     TASK_KEYS = ("monitor", "analyze", "web", "report", "preprocess")
     TASK_TITLES = {
@@ -1645,6 +1826,10 @@ class App(tk.Tk):
         self._stress_thread = None
         self._stress_stop = threading.Event()
 
+        # 循环重启：后台线程 + 停止事件（同样直接走 SSH）
+        self._reboot_thread = None
+        self._reboot_stop = threading.Event()
+
         # 数据
         self._config = load_config()
         self._devices = self._config.get("devices", [])
@@ -1663,7 +1848,7 @@ class App(tk.Tk):
         self._realtime_ip = None
         self._realtime_metric = "mem"
         self._realtime_cache = ([], {})
-        # 设备列表：勾选集合（批量删除）、当前选中设备（编辑）、行控件引用
+        # 设备列表：勾选集合（批量删除 / 单台编辑）、当前高亮设备、行控件引用
         self._checked_ips = set()
         self._selected_ip = None
         self._row_widgets = {}
@@ -1850,14 +2035,21 @@ class App(tk.Tk):
         cfg_frame = ttk.LabelFrame(cfg_action_frame, text="配置信息 (config.json)",
                                    style="Card.TLabelframe", padding=10)
         cfg_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        self._cfg_text = tk.Text(cfg_frame, height=13, width=20, state=tk.DISABLED,
+        # 文本 + 右侧滚动条：配置项多于可视高度，滚动条常显以提示内容可上下滑动
+        cfg_text_wrap = tk.Frame(cfg_frame, bg=THEME["card"])
+        cfg_text_wrap.pack(fill=tk.BOTH, expand=True)
+        self._cfg_text = tk.Text(cfg_text_wrap, height=13, width=20, state=tk.DISABLED,
                                  font=("Consolas", 9),
                                  wrap=tk.WORD, bg=THEME["card"], fg=THEME["text"],
                                  relief=tk.FLAT, padx=8, pady=6,
                                  highlightthickness=1,
                                  highlightbackground=THEME["border"],
                                  highlightcolor=THEME["primary"])
-        self._cfg_text.pack(fill=tk.BOTH, expand=True)
+        cfg_scroll = tk.Scrollbar(cfg_text_wrap, orient=tk.VERTICAL,
+                                  command=self._cfg_text.yview)
+        cfg_scroll.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        self._cfg_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._cfg_text.configure(yscrollcommand=cfg_scroll.set)
 
         # 编辑配置：打开对话框修改常用参数（监控运行期间置灰，避免采集期间改配置）
         cfg_btn_frame = ttk.Frame(cfg_frame, style="Card.TFrame")
@@ -1894,6 +2086,8 @@ class App(tk.Tk):
                                       command=self._run_report, width=9)
         self._btn_stress = ttk.Button(btn_inner, text="CPU加压", style="Warn.TButton",
                                       command=self._run_cpu_stress, width=9)
+        self._btn_loop_reboot = ttk.Button(btn_inner, text="循环重启", style="Warn.TButton",
+                                           command=self._run_loop_reboot, width=9)
         self._btn_stop = ttk.Button(btn_inner, text="停止全部", style="Danger.TButton",
                                     command=self._stop_all, width=9)
 
@@ -1902,8 +2096,8 @@ class App(tk.Tk):
                 (self._btn_preprocess, self._btn_continue,
                  self._btn_restart, self._btn_analyze,
                  self._btn_web, self._btn_report,
-                 self._btn_stress),
-                ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1), (3, 0))):
+                 self._btn_stress, self._btn_loop_reboot),
+                ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1))):
             button.grid(row=row, column=col, sticky="ew", padx=3, pady=3)
         self._btn_stop.grid(row=4, column=0, columnspan=2, sticky=tk.EW, padx=3, pady=3)
         self._btn_stop.configure(state=tk.DISABLED)
@@ -2058,7 +2252,7 @@ class App(tk.Tk):
         }
 
     def _select_device(self, ip):
-        """选中某台设备（编辑用），并刷新高亮"""
+        """点击行时高亮该行（编辑/删除均以勾选为准，高亮仅作视觉提示）"""
         self._selected_ip = ip
         self._refresh_row_highlight()
 
@@ -2353,17 +2547,9 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def _get_selected_device(self):
-        if not self._selected_ip:
-            return None
-        for d in self._devices:
-            if d["ip"] == self._selected_ip:
-                return d
-        return None
-
     def _device_edit_blocked(self):
         """「操作」栏目有功能在运行时，禁止改动设备信息；返回 True 表示已拦截"""
-        if self._any_running() or self._is_stress_running():
+        if self._any_running() or self._is_stress_running() or self._is_reboot_running():
             messagebox.showwarning("提示", "「操作」栏目的功能正在运行，"
                                           "请先停止后再添加/编辑/删除设备")
             return True
@@ -2382,19 +2568,38 @@ class App(tk.Tk):
     def _edit_device(self):
         if self._device_edit_blocked():
             return
-        device = self._get_selected_device()
-        if not device:
-            messagebox.showinfo("提示", "请先选择一个设备")
+        # 编辑以「勾选」为准：必须且只能勾选一台设备
+        checked = sorted(self._checked_ips)
+        if not checked:
+            messagebox.showinfo("提示", "请先勾选一台设备，再点击「编辑设备」")
             return
+        if len(checked) > 1:
+            messagebox.showinfo(
+                "提示", f"一次只能编辑一台设备，当前已勾选 {len(checked)} 台。\n"
+                       "请只保留一台设备的勾选后再试。")
+            return
+        device = next((d for d in self._devices if d["ip"] == checked[0]), None)
+        if device is None:
+            messagebox.showinfo("提示", "未找到该设备，请刷新设备列表后重试")
+            return
+        # 高亮跟随本次要编辑的设备，避免「行的选中态」与「勾选」不一致造成误解
+        self._selected_ip = device["ip"]
+        self._refresh_row_highlight()
         # 编辑时校验重复，排除当前设备自身的 IP（不改 IP 也能正常保存）
         existing_ips = [d["ip"] for d in self._devices if d["ip"] != device["ip"]]
         dlg = DeviceDialog(self, "编辑设备", device=device, existing_ips=existing_ips)
         self.wait_window(dlg)
         if dlg.result:
+            new_ip = dlg.result["ip"]
             for i, d in enumerate(self._devices):
                 if d["ip"] == device["ip"]:
                     self._devices[i] = dlg.result
                     break
+            if new_ip != device["ip"]:
+                # 改了 IP 时把勾选/高亮跟着迁移，否则保存后该行会"丢勾选"
+                self._checked_ips.discard(device["ip"])
+                self._checked_ips.add(new_ip)
+                self._selected_ip = new_ip
             self._save_and_sync()
 
     def _delete_device(self):
@@ -2687,8 +2892,8 @@ class App(tk.Tk):
 
     # ===================== 日志 =====================
     def _append_log(self, key, line):
-        """向指定标签页追加一行日志"""
-        widget = self._log_widgets.get(key)
+        """向指定标签页追加一行日志（key 支持别名，如 reboot -> preprocess）"""
+        widget = self._log_widgets.get(self._channel_of(key))
         if widget is None:
             return
         widget.configure(state=tk.NORMAL)
@@ -2707,8 +2912,8 @@ class App(tk.Tk):
         widget.configure(state=tk.DISABLED)
 
     def _clear_log(self, key):
-        """清空指定标签页的日志"""
-        widget = self._log_widgets.get(key)
+        """清空指定标签页的日志（key 支持别名，如 reboot -> preprocess）"""
+        widget = self._log_widgets.get(self._channel_of(key))
         if widget is None:
             return
         widget.configure(state=tk.NORMAL)
@@ -2717,7 +2922,12 @@ class App(tk.Tk):
 
     # ===================== 任务状态 =====================
     def _channel_of(self, key):
-        """任务 key 对应的日志标签页（一一对应：各页停止按钮只停自己的任务）"""
+        """任务 key 对应的日志标签页
+
+        循环重启与前置操作共用「综合日志」页（见 CHANNEL_ALIASES），
+        其余任务一一对应；没有独立页的 key 落到报告页。
+        """
+        key = self.CHANNEL_ALIASES.get(key, key)
         return key if key in self._log_widgets else self.REPORT_CHANNEL
 
     def _is_running(self, key):
@@ -2732,9 +2942,17 @@ class App(tk.Tk):
         thread = getattr(self, "_stress_thread", None)
         return bool(thread and thread.is_alive())
 
+    def _is_reboot_running(self):
+        """循环重启线程是否仍在执行"""
+        thread = getattr(self, "_reboot_thread", None)
+        return bool(thread and thread.is_alive())
+
     def _channel_running(self, channel):
         if channel == "stress":
             return self._is_stress_running()
+        if channel == "preprocess":
+            # 「综合日志」页同时承载前置操作与循环重启
+            return self._is_running("preprocess") or self._is_reboot_running()
         return any(self._is_running(k) for k in self.TASK_KEYS
                    if self._channel_of(k) == channel)
 
@@ -2745,22 +2963,39 @@ class App(tk.Tk):
     def _refresh_buttons(self):
         """按各任务运行状态统一管理按钮与状态栏"""
         report_running = self._is_running("report")
+        monitor_running = self._is_running("monitor")
+        analyze_running = self._is_running("analyze")
+        web_running = self._is_running("web")
+        preprocess_running = self._is_running("preprocess")
         stress_running = self._is_stress_running()
-        self._btn_continue.configure(state=self._state(not self._is_running("monitor") and not report_running))
-        self._btn_restart.configure(state=self._state(not self._is_running("monitor") and not report_running))
-        self._btn_analyze.configure(state=self._state(not self._is_running("analyze") and not report_running))
-        self._btn_web.configure(state=self._state(not self._is_running("web") and not report_running))
-        self._btn_report.configure(state=self._state(not self._any_running()))
-        self._btn_stress.configure(state=self._state(not stress_running))
-        self._btn_preprocess.configure(
-            state=self._state(not self._is_running("preprocess")
-                              and not self._is_running("monitor") and not report_running))
-        self._btn_stop.configure(state=self._state(self._any_running() or stress_running))
+        reboot_running = self._is_reboot_running()
+        # 「循环重启」与「操作」栏目内任何其他功能互斥：任一功能运行则循环重启置灰，
+        # 循环重启运行则其他功能同样置灰
+        self._btn_continue.configure(state=self._state(
+            not monitor_running and not report_running and not reboot_running))
+        self._btn_restart.configure(state=self._state(
+            not monitor_running and not report_running and not reboot_running))
+        self._btn_analyze.configure(state=self._state(
+            not analyze_running and not report_running and not reboot_running))
+        self._btn_web.configure(state=self._state(
+            not web_running and not report_running and not reboot_running))
+        self._btn_report.configure(state=self._state(
+            not self._any_running() and not reboot_running))
+        self._btn_stress.configure(state=self._state(
+            not stress_running and not reboot_running))
+        self._btn_loop_reboot.configure(state=self._state(
+            not reboot_running and not self._any_running() and not stress_running))
+        self._btn_preprocess.configure(state=self._state(
+            not preprocess_running and not monitor_running
+            and not report_running and not reboot_running))
+        self._btn_stop.configure(
+            state=self._state(self._any_running() or stress_running or reboot_running))
         # 监控采集期间禁止编辑配置（config.json 变化会影响正在运行的采集）
         self._btn_edit_config.configure(state=self._state(not self._is_running("monitor")))
         # 设备信息的增/删/改：仅当「操作」栏目没有任何功能在运行时才允许，
         # 否则全部置灰（运行中改设备会让任务拿到不一致的设备集合）
-        dev_editable = self._state(not self._any_running() and not stress_running)
+        dev_editable = self._state(not self._any_running()
+                                   and not stress_running and not reboot_running)
         for btn in (self._btn_dev_add, self._btn_dev_edit,
                     self._btn_dev_delete, self._btn_dev_clear):
             btn.configure(state=dev_editable)
@@ -2773,6 +3008,8 @@ class App(tk.Tk):
         running = [self.TASK_TITLES[k] for k in self.TASK_KEYS if self._is_running(k)]
         if stress_running:
             running.append("CPU加压")
+        if reboot_running:
+            running.append("循环重启")
         if running:
             self._status_label.configure(text="正在运行: " + "、".join(running),
                                          foreground=THEME["primary"])
@@ -2923,6 +3160,9 @@ class App(tk.Tk):
         if channel == "stress":
             self._stop_cpu_stress()
             return
+        if channel == "preprocess":
+            # 「综合日志」页同时承载前置操作与循环重启，两者一起停
+            self._stop_loop_reboot()
         for key in self.TASK_KEYS:
             if self._channel_of(key) == channel:
                 self._stop_task(key)
@@ -2940,6 +3180,9 @@ class App(tk.Tk):
         """弹出加压参数对话框，确认后在后台线程执行"""
         if self._is_stress_running():
             messagebox.showwarning("提示", "CPU 加压正在进行，请先停止")
+            return
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在运行（设备会反复重启），请先停止")
             return
         if not self._devices:
             messagebox.showwarning("提示", "请先添加设备")
@@ -3091,6 +3334,286 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    # ===================== 循环重启 =====================
+    # 每台设备一个 worker 线程，单轮流程：
+    #   采集全部 APP 的 PID 并入库 → reboot → 等待 wait 秒 → 重连（最多 3 次）
+    #   → 再次采集 PID 并入库 → 比对（上次有 PID、本次没有 ⇒ 推送「APP未启动」）
+    #   → 等待下一轮间隔 → 进入下一轮，直到用户停止
+    REBOOT_SSH_RETRY = 3
+    REBOOT_SSH_ALERT = "设备SSH连接异常"
+
+    def _reboot_log(self, line):
+        """循环重启线程写日志：统一回主线程更新控件"""
+        try:
+            self.after(0, lambda: self._append_log("reboot", line))
+        except Exception:
+            pass
+
+    def _stop_loop_reboot(self):
+        """请求停止循环重启（所有等待都用 Event.wait，可立即打断）"""
+        if not self._is_reboot_running():
+            return
+        self._reboot_stop.set()
+        self._append_log("reboot", "[系统] 正在停止循环重启（当前等待会被立即打断）...")
+        self.update_idletasks()
+
+    def _finish_loop_reboot(self):
+        """循环重启线程收尾：清空线程引用并刷新按钮状态"""
+        self._reboot_thread = None
+        try:
+            self.after(0, self._refresh_buttons)
+        except Exception:
+            pass
+
+    def _run_loop_reboot(self):
+        """弹出参数对话框，确认后在后台线程对全部设备执行循环重启"""
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在进行，请先停止")
+            return
+        if self._is_running("monitor"):
+            messagebox.showwarning("提示", "监控正在运行，不允许执行循环重启，请先停止监控")
+            return
+        if self._is_running("preprocess"):
+            messagebox.showwarning("提示", "前置操作正在运行，请先停止")
+            return
+        if self._is_stress_running():
+            messagebox.showwarning("提示", "CPU 加压正在进行，请先停止")
+            return
+        if self._is_running("report"):
+            messagebox.showwarning("提示", "测试报告正在运行（独占任务），请先停止")
+            return
+        if not self._devices:
+            messagebox.showwarning("提示", "请先添加设备")
+            return
+
+        dlg = LoopRebootDialog(self, self._devices)
+        self.wait_window(dlg)
+        if not dlg.result:
+            self._append_log("reboot", "[系统] 已取消循环重启")
+            return
+
+        params = dlg.result
+        interval_text = (f"固定 {params['interval_fixed']}s" if params["mode"] == "fixed"
+                         else f"随机 {params['interval_min']}~{params['interval_max']}s")
+        self._clear_log("reboot")
+        self._append_log("reboot",
+                         f"[系统] 启动循环重启：{len(self._devices)} 台设备  "
+                         f"总轮次 {params['rounds']} 轮  重启后等待 {params['wait']}s  "
+                         f"下一轮间隔 {interval_text}")
+        self._reboot_stop = threading.Event()
+        self._reboot_thread = threading.Thread(target=self._do_loop_reboot,
+                                               args=(params, self._reboot_stop),
+                                               daemon=True)
+        self._reboot_thread.start()
+        tab = self._tab_ids.get(self._channel_of("reboot"))
+        if tab:
+            self._log_notebook.select(tab)
+        self._refresh_buttons()
+
+    def _do_loop_reboot(self, params, stop_event):
+        """对全部设备并发执行循环重启：每台设备一个 worker 线程"""
+        devices = list(self._devices)
+        if not devices:
+            self._reboot_log("[循环重启] 配置中没有设备，已取消")
+            self._finish_loop_reboot()
+            return
+
+        prewarm_codecs()
+        workers = [threading.Thread(target=self._reboot_one_device,
+                                    args=(device, params, stop_event), daemon=True)
+                   for device in devices]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+
+        self._reboot_log("[循环重启] 全部设备流程结束")
+        self._finish_loop_reboot()
+
+    def _collect_app_pids(self, ssh, app_names):
+        """采集全部 APP 的 PID，返回 {app_name: pid}；采集失败返回 None
+
+        返回 None 与「采集到空 PID」必须区分：前者是命令没跑通，直接比对会误报
+        「APP未启动」，所以调用方要整体跳过本轮比对。
+        """
+        from app.remote.shells import ShellCommands
+        from app.ssh_utils import exec_ssh
+
+        if not app_names:
+            return {}
+        out, _err, status = exec_ssh(ssh, ShellCommands.batch_app_basic(app_names), timeout=60)
+        if status != 0 or not (out or "").strip():
+            return None
+        pids = {}
+        for line in (out or "").splitlines():
+            parts = line.split("|")
+            if len(parts) >= 6 and parts[0] == "APP":
+                pids[parts[1]] = (parts[2] or "").strip()
+        # 未出现在输出里的 APP 视为本次没有 PID
+        return {name: pids.get(name, "") for name in app_names}
+
+    def _save_loop_reboot_pids(self, ip, phase, collect_time, pid_map):
+        """把一次 PID 快照写入设备库 loop_reboot_pid，返回错误信息（"" 表示成功）
+
+        单独建表而不是写 app_monitor：循环重启不属于采集轮次，混进去会污染
+        轮次统计与后续分析。
+        """
+        db_path = os.path.join(DB_DIR, f"{ip}_data.db")
+        try:
+            conn = sqlite3.connect(db_path, timeout=5)
+            try:
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute(DatabaseOperations.CREATE_LOOP_REBOOT_PID)
+                conn.executemany(
+                    DatabaseOperations.INSERT_LOOP_REBOOT_PID,
+                    [(collect_time, phase, name, pid) for name, pid in pid_map.items()])
+                conn.commit()
+            finally:
+                conn.close()
+            return ""
+        except sqlite3.Error as e:
+            return f"写入 PID 快照失败：{e}"
+
+    def _push_reboot_alert(self, ip, text):
+        """推送循环重启相关告警，返回是否全部发送成功"""
+        ok = send_wecom_text(text)
+        self._reboot_log(f"[循环重启] [{ip}] 推送告警：{text}"
+                         f"（{'成功' if ok else '失败或未配置 webhook'}）")
+        return ok
+
+    def _reboot_connect_with_retry(self, device, tag, attempts, stop_event):
+        """重启后重连：最多 attempts 次，返回 (ssh, 是否成功)"""
+        try:
+            interval = max(0, int(self._config.get("ssh_retry_interval_sec", 30)))
+        except (TypeError, ValueError):
+            interval = 30
+        for attempt in range(1, attempts + 1):
+            if stop_event.is_set():
+                return None, False
+            ssh, error = _ssh_connect(device)
+            if ssh is not None:
+                self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次重连成功")
+                return ssh, True
+            self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次重连失败：{error}")
+            if attempt < attempts:
+                self._reboot_log(f"{tag} {interval}s 后重试")
+                if stop_event.wait(interval):
+                    return None, False
+        return None, False
+
+    def _reboot_one_device(self, device, params, stop_event):
+        """单台设备的循环重启主流程
+
+        执行完「总轮次」自动停止；该设备一旦推送过告警（SSH 异常 / APP 未启动），
+        立即退出后续轮次。
+        """
+        from app.ssh_utils import exec_ssh
+
+        ip = device.get("ip", "")
+        tag = f"[循环重启] [{ip}]"
+        wait_sec = params["wait"]
+        total_rounds = max(1, int(params.get("rounds", 1)))
+        app_names = [a.get("name") for a in self._config.get("apps", []) if a.get("name")]
+        retry_times = self.REBOOT_SSH_RETRY
+        done_rounds = 0
+
+        for round_no in range(1, total_rounds + 1):
+            if stop_event.is_set():
+                break
+            self._reboot_log(f"{tag} 第 {round_no}/{total_rounds} 轮开始")
+
+            # 1. 连接设备
+            ssh, error = _ssh_connect(device)
+            if ssh is None:
+                self._reboot_log(f"{tag} SSH 连接失败：{error}")
+                self._push_reboot_alert(ip, f"{ip}：【{_now_text()}】{self.REBOOT_SSH_ALERT}！")
+                self._reboot_log(f"{tag} 无法连接设备，退出后续轮次"
+                                 f"（已完成 {done_rounds}/{total_rounds} 轮）")
+                return
+
+            prev_pids = None
+            try:
+                # 2. 重启前采集全部 APP 的 PID 并入库
+                prev_pids = self._collect_app_pids(ssh, app_names)
+                if prev_pids is None:
+                    self._reboot_log(f"{tag} 重启前 PID 采集失败，本轮跳过 PID 比对")
+                else:
+                    err = self._save_loop_reboot_pids(ip, "before", _now_text(), prev_pids)
+                    if err:
+                        self._reboot_log(f"{tag} {err}")
+                    detail = "、".join(f"{n}={p}" for n, p in prev_pids.items())
+                    self._reboot_log(f"{tag} 重启前 PID：{detail or '（无 APP）'}")
+
+                # 3. 下发 reboot（连接随即断开属正常现象）
+                exec_ssh(ssh, "reboot", timeout=15)
+                self._reboot_log(f"{tag} 已下发 reboot 命令（连接中断属正常）")
+            finally:
+                try:
+                    ssh.close()
+                except Exception:
+                    pass
+
+            # 4. 等待设备重启
+            self._reboot_log(f"{tag} 等待 {wait_sec}s 后重连")
+            if stop_event.wait(wait_sec):
+                break
+
+            # 5. 重连（3 次全失败 ⇒ 推送 SSH 异常告警，本设备结束）
+            ssh, ok = self._reboot_connect_with_retry(device, tag, retry_times, stop_event)
+            if not ok:
+                if stop_event.is_set():
+                    break
+                self._push_reboot_alert(ip, f"{ip}：【{_now_text()}】{self.REBOOT_SSH_ALERT}！")
+                self._reboot_log(f"{tag} 连续 {retry_times} 次重连失败，退出后续轮次"
+                                 f"（已完成 {done_rounds}/{total_rounds} 轮）")
+                return
+
+            try:
+                # 6. 重启后再次采集 PID 并入库
+                collect_time = _now_text()
+                cur_pids = self._collect_app_pids(ssh, app_names)
+                if cur_pids is None:
+                    self._reboot_log(f"{tag} 重启后 PID 采集失败，本轮跳过比对")
+                else:
+                    err = self._save_loop_reboot_pids(ip, "after", collect_time, cur_pids)
+                    if err:
+                        self._reboot_log(f"{tag} {err}")
+                    detail = "、".join(f"{n}={p}" for n, p in cur_pids.items())
+                    self._reboot_log(f"{tag} 重启后 PID：{detail or '（无 APP）'}")
+
+                    # 7. 比对：上一次有 PID、本次没有 ⇒ APP 未启动（其余情况不纳入）
+                    stopped = [name for name, pid in (prev_pids or {}).items()
+                               if (pid or "").strip()
+                               and not (cur_pids.get(name, "") or "").strip()]
+                    if stopped:
+                        text = "\n".join(
+                            f"{ip}：【{collect_time}】{name}未启动！" for name in stopped)
+                        self._push_reboot_alert(ip, text)
+                        self._reboot_log(f"{tag} 已推送 APP 未启动告警，退出后续轮次"
+                                         f"（已完成 {done_rounds + 1}/{total_rounds} 轮）")
+                        return
+                    else:
+                        self._reboot_log(f"{tag} PID 比对无异常")
+            finally:
+                try:
+                    ssh.close()
+                except Exception:
+                    pass
+
+            done_rounds = round_no
+            # 8. 最后一轮执行完直接结束，不再等待间隔
+            if round_no >= total_rounds:
+                break
+            if params["mode"] == "fixed":
+                interval = params["interval_fixed"]
+            else:
+                interval = random.randint(params["interval_min"], params["interval_max"])
+            self._reboot_log(f"{tag} 下一轮重启间隔 {interval}s")
+            if stop_event.wait(interval):
+                break
+
+        self._reboot_log(f"{tag} 循环结束（完成 {done_rounds}/{total_rounds} 轮）")
+
     # ===================== 前置操作 =====================
     def _run_preprocess(self):
         """前置操作：勾选要执行的操作后，以子任务方式对全部设备执行"""
@@ -3099,6 +3622,9 @@ class App(tk.Tk):
             return
         if self._is_running("monitor"):
             messagebox.showwarning("提示", "监控正在运行，不允许执行前置操作，请先停止监控")
+            return
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在运行，请先停止后再执行前置操作")
             return
         if not self._devices:
             messagebox.showwarning("提示", "请先添加设备")
@@ -3133,6 +3659,10 @@ class App(tk.Tk):
         """运行监控（0=重新监控, 1=接续监控）"""
         if self._is_running("monitor"):
             messagebox.showwarning("提示", "监控任务已在运行，请先停止")
+            return
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在运行（设备会反复重启），"
+                                          "请先停止后再开始监控")
             return
         if self._is_running("report"):
             messagebox.showwarning("提示", "测试报告正在运行（独占任务），请先停止")
@@ -3277,6 +3807,9 @@ class App(tk.Tk):
         if self._is_running("analyze"):
             messagebox.showwarning("提示", "分析任务已在运行，请先停止")
             return
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在运行，请先停止后再执行分析")
+            return
         if self._is_running("report"):
             messagebox.showwarning("提示", "测试报告正在运行（独占任务），请先停止")
             return
@@ -3309,6 +3842,9 @@ class App(tk.Tk):
         """运行 Web 数据趋势服务（可与监控并行）"""
         if self._is_running("web"):
             messagebox.showwarning("提示", "数据趋势服务已在运行，请先停止")
+            return
+        if self._is_reboot_running():
+            messagebox.showwarning("提示", "循环重启正在运行，请先停止后再查看数据趋势")
             return
         if self._is_running("report"):
             messagebox.showwarning("提示", "测试报告正在运行（独占任务），请先停止")
@@ -3350,7 +3886,7 @@ class App(tk.Tk):
 
     def _run_report(self):
         """生成测试报告（HTML + PDF，独占任务）"""
-        if self._any_running():
+        if self._any_running() or self._is_reboot_running() or self._is_stress_running():
             messagebox.showwarning("提示", "已有任务在运行，请先停止")
             return
 
@@ -3418,12 +3954,15 @@ class App(tk.Tk):
         self.after(500, lambda: self._open_browser(port, task, tries + 1))
 
     def _stop_all(self):
-        """停止所有正在运行的任务（含 CPU 加压）"""
+        """停止所有正在运行的任务（含 CPU 加压 / 循环重启）"""
         stress_running = self._is_stress_running()
-        if not self._any_running() and not stress_running:
+        reboot_running = self._is_reboot_running()
+        if not self._any_running() and not stress_running and not reboot_running:
             return
         if stress_running:
             self._stop_cpu_stress()
+        if reboot_running:
+            self._stop_loop_reboot()
         for key in list(self._runners.keys()):
             self._stop_task(key)
         self._refresh_buttons()
@@ -3455,6 +3994,12 @@ class App(tk.Tk):
             self.destroy()
 
     def _cleanup_all(self):
+        # 循环重启是 daemon 线程，退出前先请求停止，避免卡在等待/重连里
+        try:
+            if self._is_reboot_running():
+                self._reboot_stop.set()
+        except Exception:
+            pass
         for runner in list(self._runners.values()):
             try:
                 if runner.is_running():

@@ -122,7 +122,19 @@ class DatabaseOperations:
             mem_persent REAL
         )
     """
-    # 采集状态（每设备每轮一行）：记录本轮各采集项是成功还是失败，用于后续筛数据。
+    # 循环重启：重启前/后的 APP PID 快照。
+    # 单独建表而不用 app_monitor，避免「非采集轮次」的假数据混进监控轮次统计；
+    # phase 取值 before（重启前）/ after（重启后），一行 = 一个 APP 的一次快照。
+    CREATE_LOOP_REBOOT_PID = """
+        CREATE TABLE IF NOT EXISTS loop_reboot_pid (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            collect_time TEXT,
+            phase TEXT,
+            app_name TEXT,
+            pid TEXT
+        )
+    """
+
     # 列值约定（见模块常量 COLLECT_OK / COLLECT_FAIL）：0 = 采集成功，1 = 采集失败；
     # 默认值全部为 1（失败）——写入时"成功才置 0"，这样中途异常中断的项也会被标成失败，
     # 不会出现"没跑到却显示成功"的假象。
@@ -177,6 +189,10 @@ class DatabaseOperations:
     INSERT_APP_MONITOR = """
         INSERT INTO app_monitor (app_name, app_type, round, collect_time, pid, cpu, mem_kb, fd_count, run_log_kb, log_log_kb, original_runtime, run_time)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    INSERT_LOOP_REBOOT_PID = """
+        INSERT INTO loop_reboot_pid (collect_time, phase, app_name, pid)
+        VALUES (?, ?, ?, ?)
     """
     INSERT_CPU_TOTAL = """
         INSERT INTO cpu_total (collect_time, round, usr, sys, nic, idle, io, irq, sirq)
