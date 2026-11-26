@@ -1605,29 +1605,22 @@ class PreProcessDialog(tk.Toplevel):
 class LoopRebootDialog(tk.Toplevel):
     """循环重启参数对话框
 
-    每一轮流程：采集全部 APP 的 PID 并入库 → reboot → 等待「重启后等待时间」
-              → 重连设备 → 再次采集 PID 并入库 → 与上一次比对
-              → 等待「下一轮重启间隔」→ 进入下一轮。
+    每一轮流程：采集全部 APP 的 PID 并入库 → reboot → 等待随机时长
+              → 重连设备 → 再次采集 PID 并入库 → 与上一次比对 → 立即进入下一轮。
 
     参数约束：
     - 总轮次：默认 1，范围 1~10000，执行完自动停止；
-    - 重启后等待时间：整数秒，默认 150，最小 150，最大 3600，不允许为空；
-    - 下一轮重启间隔：固定值 / 随机值二选一
-      固定值默认 60，范围 1~3600；
-      随机值两个输入框默认 60~120，范围 1~3600，左值必须小于右值。
+    - 重启后等待时间：随机区间，默认 150~180 秒，最小 1、最大 3600，
+      两个输入框都不允许为空，左值必须小于右值。
     """
 
     DEFAULT_ROUNDS = 1
     MIN_ROUNDS = 1
     MAX_ROUNDS = 10000
-    DEFAULT_WAIT = 150
-    MIN_WAIT = 150
+    DEFAULT_WAIT_MIN = 150
+    DEFAULT_WAIT_MAX = 180
+    MIN_WAIT = 1
     MAX_WAIT = 3600
-    DEFAULT_FIXED = 60
-    DEFAULT_RANDOM_MIN = 60
-    DEFAULT_RANDOM_MAX = 120
-    MIN_INTERVAL = 1
-    MAX_INTERVAL = 3600
 
     def __init__(self, parent, devices=None):
         super().__init__(parent)
@@ -1639,7 +1632,7 @@ class LoopRebootDialog(tk.Toplevel):
         self.grab_set()
 
         device_count = len(devices or [])
-        width, height = 470, 405
+        width, height = 470, 300
         self.update_idletasks()
         pw, ph = parent.winfo_width(), parent.winfo_height()
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
@@ -1662,56 +1655,30 @@ class LoopRebootDialog(tk.Toplevel):
                   style="Muted.TLabel").grid(row=1, column=2, sticky=tk.W,
                                              padx=(8, 0), pady=(14, 4))
 
-        # ---------- 重启后等待时间 ----------
+        # ---------- 重启后等待时间（随机区间，单位跟在文字后） ----------
         ttk.Label(frame, text="重启后等待时间(s):").grid(
-            row=2, column=0, sticky=tk.W, pady=4)
-        self._entry_wait = ttk.Entry(frame, width=12)
-        self._entry_wait.insert(0, str(self.DEFAULT_WAIT))
-        self._entry_wait.grid(row=2, column=1, sticky=tk.W, padx=(10, 0), pady=4)
-        ttk.Label(frame, text=f"{self.MIN_WAIT}~{self.MAX_WAIT}",
-                  style="Muted.TLabel").grid(row=2, column=2, sticky=tk.W,
-                                             padx=(8, 0), pady=4)
-
-        ttk.Separator(frame, orient=tk.HORIZONTAL).grid(
-            row=3, column=0, columnspan=3, sticky=tk.EW, pady=12)
-
-        # ---------- 下一轮重启间隔：固定值 / 随机值（单位跟在文字后） ----------
-        tk.Label(frame, text="下一轮重启间隔", bg=THEME["bg"], fg=THEME["text"],
-                 font=(FONT_FAMILY, 10, "bold"), anchor=tk.W).grid(
-            row=4, column=0, columnspan=3, sticky=tk.W)
-
-        self._var_mode = tk.StringVar(value="fixed")
-        ChoiceIcon(frame, text="固定值(s)", variable=self._var_mode, value="fixed",
-                   bg=THEME["bg"], shape="square", command=self._sync_state).grid(
-            row=5, column=0, sticky=tk.W, pady=(10, 4))
-        self._entry_fixed = ttk.Entry(frame, width=12)
-        self._entry_fixed.insert(0, str(self.DEFAULT_FIXED))
-        self._entry_fixed.grid(row=5, column=1, columnspan=2,
-                              sticky=tk.W, padx=(10, 0), pady=(10, 4))
-
-        ChoiceIcon(frame, text="随机值(s)", variable=self._var_mode, value="random",
-                   bg=THEME["bg"], shape="square", command=self._sync_state).grid(
-            row=6, column=0, sticky=tk.W, pady=4)
-        rand_wrap = ttk.Frame(frame)
-        rand_wrap.grid(row=6, column=1, columnspan=2, sticky=tk.W, padx=(10, 0), pady=4)
-        self._entry_rand_min = ttk.Entry(rand_wrap, width=8)
-        self._entry_rand_min.insert(0, str(self.DEFAULT_RANDOM_MIN))
-        self._entry_rand_min.pack(side=tk.LEFT)
-        ttk.Label(rand_wrap, text="~", style="Muted.TLabel").pack(side=tk.LEFT, padx=6)
-        self._entry_rand_max = ttk.Entry(rand_wrap, width=8)
-        self._entry_rand_max.insert(0, str(self.DEFAULT_RANDOM_MAX))
-        self._entry_rand_max.pack(side=tk.LEFT)
+            row=2, column=0, sticky=tk.W, pady=14)
+        wait_wrap = ttk.Frame(frame)
+        wait_wrap.grid(row=2, column=1, columnspan=2, sticky=tk.W, padx=(10, 0), pady=14)
+        self._entry_wait_min = ttk.Entry(wait_wrap, width=8)
+        self._entry_wait_min.insert(0, str(self.DEFAULT_WAIT_MIN))
+        self._entry_wait_min.pack(side=tk.LEFT)
+        ttk.Label(wait_wrap, text="~", style="Muted.TLabel").pack(side=tk.LEFT, padx=6)
+        self._entry_wait_max = ttk.Entry(wait_wrap, width=8)
+        self._entry_wait_max.insert(0, str(self.DEFAULT_WAIT_MAX))
+        self._entry_wait_max.pack(side=tk.LEFT)
+        ttk.Label(wait_wrap, text="（随机取值）", style="Muted.TLabel").pack(
+            side=tk.LEFT, padx=(8, 0))
 
         ttk.Label(frame,
                   text=(f"共执行「总轮次」次后自动停止，范围 {self.MIN_ROUNDS}~{self.MAX_ROUNDS}；"
-                        f"等待时间 {self.MIN_WAIT}~{self.MAX_WAIT}s；"
-                        f"间隔 {self.MIN_INTERVAL}~{self.MAX_INTERVAL}s，"
-                        "随机间隔的左值必须小于右值。"),
+                        f"每轮 reboot 后在随机区间内等待，范围 {self.MIN_WAIT}~{self.MAX_WAIT}s，"
+                        "左值必须小于右值。"),
                   style="Muted.TLabel", wraplength=420, justify=tk.LEFT).grid(
-            row=7, column=0, columnspan=3, sticky=tk.W, pady=(10, 0))
+            row=3, column=0, columnspan=3, sticky=tk.W, pady=(6, 0))
 
         btn_frame = ttk.Frame(frame)
-        btn_frame.grid(row=8, column=0, columnspan=3, pady=(14, 0))
+        btn_frame.grid(row=4, column=0, columnspan=3, pady=(16, 0))
         ttk.Button(btn_frame, text="确认", style="Primary.TButton", width=10,
                    command=self._on_ok).pack(side=tk.LEFT, padx=5)
         ttk.Button(btn_frame, text="取消", width=10,
@@ -1719,18 +1686,6 @@ class LoopRebootDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda e: self._on_ok())
         self.bind("<Escape>", lambda e: self.destroy())
-
-        # ChoiceIcon 点击会写 variable，这里再监听一次，确保两种方式切换都能同步置灰
-        self._var_mode.trace_add("write", lambda *a: self._sync_state())
-        self._sync_state()
-
-    def _sync_state(self):
-        """未选中的那一组间隔输入框置灰"""
-        fixed = self._var_mode.get() == "fixed"
-        self._entry_fixed.configure(state=tk.NORMAL if fixed else tk.DISABLED)
-        rand_state = tk.DISABLED if fixed else tk.NORMAL
-        self._entry_rand_min.configure(state=rand_state)
-        self._entry_rand_max.configure(state=rand_state)
 
     @staticmethod
     def _read_int(entry, label, minimum, maximum):
@@ -1752,29 +1707,17 @@ class LoopRebootDialog(tk.Toplevel):
         try:
             rounds = self._read_int(self._entry_rounds, "总轮次",
                                     self.MIN_ROUNDS, self.MAX_ROUNDS)
-            wait = self._read_int(self._entry_wait, "重启后等待时间",
+            low = self._read_int(self._entry_wait_min, "等待时间左值",
+                                 self.MIN_WAIT, self.MAX_WAIT)
+            high = self._read_int(self._entry_wait_max, "等待时间右值",
                                   self.MIN_WAIT, self.MAX_WAIT)
-            if self._var_mode.get() == "fixed":
-                fixed = self._read_int(self._entry_fixed, "固定间隔",
-                                       self.MIN_INTERVAL, self.MAX_INTERVAL)
-                result = {"rounds": rounds, "wait": wait, "mode": "fixed",
-                          "interval_fixed": fixed,
-                          "interval_min": fixed, "interval_max": fixed}
-            else:
-                low = self._read_int(self._entry_rand_min, "随机间隔左值",
-                                     self.MIN_INTERVAL, self.MAX_INTERVAL)
-                high = self._read_int(self._entry_rand_max, "随机间隔右值",
-                                      self.MIN_INTERVAL, self.MAX_INTERVAL)
-                if low >= high:
-                    raise ValueError("随机间隔的左值必须小于右值")
-                result = {"rounds": rounds, "wait": wait, "mode": "random",
-                          "interval_fixed": None,
-                          "interval_min": low, "interval_max": high}
+            if low >= high:
+                raise ValueError("等待时间的左值必须小于右值")
         except ValueError as e:
             messagebox.showwarning("提示", str(e), parent=self)
             return
 
-        self.result = result
+        self.result = {"rounds": rounds, "wait_min": low, "wait_max": high}
         self.destroy()
 
 
@@ -3393,13 +3336,11 @@ class App(tk.Tk):
             return
 
         params = dlg.result
-        interval_text = (f"固定 {params['interval_fixed']}s" if params["mode"] == "fixed"
-                         else f"随机 {params['interval_min']}~{params['interval_max']}s")
         self._clear_log("reboot")
         self._append_log("reboot",
                          f"[系统] 启动循环重启：{len(self._devices)} 台设备  "
-                         f"总轮次 {params['rounds']} 轮  重启后等待 {params['wait']}s  "
-                         f"下一轮间隔 {interval_text}")
+                         f"总轮次 {params['rounds']} 轮  "
+                         f"重启后等待 {params['wait_min']}~{params['wait_max']}s（随机）")
         self._reboot_stop = threading.Event()
         self._reboot_thread = threading.Thread(target=self._do_loop_reboot,
                                                args=(params, self._reboot_stop),
@@ -3481,8 +3422,11 @@ class App(tk.Tk):
                          f"（{'成功' if ok else '失败或未配置 webhook'}）")
         return ok
 
-    def _reboot_connect_with_retry(self, device, tag, attempts, stop_event):
-        """重启后重连：最多 attempts 次，返回 (ssh, 是否成功)"""
+    def _reboot_connect_with_retry(self, device, tag, attempts, stop_event, label="重连"):
+        """建立连接并重试：最多 attempts 次，返回 (ssh, 是否成功)
+
+        label 只用于日志区分场景（轮次开始的首次连接 / 重启后的重连）。
+        """
         try:
             interval = max(0, int(self._config.get("ssh_retry_interval_sec", 30)))
         except (TypeError, ValueError):
@@ -3492,9 +3436,9 @@ class App(tk.Tk):
                 return None, False
             ssh, error = _ssh_connect(device)
             if ssh is not None:
-                self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次重连成功")
+                self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次{label}成功")
                 return ssh, True
-            self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次重连失败：{error}")
+            self._reboot_log(f"{tag} 第 {attempt}/{attempts} 次{label}失败：{error}")
             if attempt < attempts:
                 self._reboot_log(f"{tag} {interval}s 后重试")
                 if stop_event.wait(interval):
@@ -3506,12 +3450,15 @@ class App(tk.Tk):
 
         执行完「总轮次」自动停止；该设备一旦推送过告警（SSH 异常 / APP 未启动），
         立即退出后续轮次。
+        例外：第一轮就连不上设备时不推送告警（此时还没开始重启，属于"设备本来就不可达"），
+        只记录日志并暂停该设备的后续执行。
         """
         from app.ssh_utils import exec_ssh
 
         ip = device.get("ip", "")
         tag = f"[循环重启] [{ip}]"
-        wait_sec = params["wait"]
+        wait_min = max(1, int(params.get("wait_min", 150)))
+        wait_max = max(wait_min, int(params.get("wait_max", 180)))
         total_rounds = max(1, int(params.get("rounds", 1)))
         app_names = [a.get("name") for a in self._config.get("apps", []) if a.get("name")]
         retry_times = self.REBOOT_SSH_RETRY
@@ -3522,12 +3469,20 @@ class App(tk.Tk):
                 break
             self._reboot_log(f"{tag} 第 {round_no}/{total_rounds} 轮开始")
 
-            # 1. 连接设备
-            ssh, error = _ssh_connect(device)
-            if ssh is None:
-                self._reboot_log(f"{tag} SSH 连接失败：{error}")
+            # 1. 连接设备（首轮同样重试，连不上不推送）
+            ssh, ok = self._reboot_connect_with_retry(
+                device, tag, retry_times, stop_event, label="连接")
+            if not ok:
+                if stop_event.is_set():
+                    break
+                if round_no == 1:
+                    # 第一轮还未下发过 reboot，此时连不上说明设备本来就不可达：
+                    # 重试 3 次仍失败则不推送告警，只暂停该设备的后续执行
+                    self._reboot_log(f"{tag} 首轮连续 {retry_times} 次连接失败，"
+                                     "不推送告警，暂停后续执行")
+                    return
                 self._push_reboot_alert(ip, f"{ip}：【{_now_text()}】{self.REBOOT_SSH_ALERT}！")
-                self._reboot_log(f"{tag} 无法连接设备，退出后续轮次"
+                self._reboot_log(f"{tag} 连续 {retry_times} 次连接失败，退出后续轮次"
                                  f"（已完成 {done_rounds}/{total_rounds} 轮）")
                 return
 
@@ -3553,7 +3508,8 @@ class App(tk.Tk):
                 except Exception:
                     pass
 
-            # 4. 等待设备重启
+            # 4. 等待随机时长后重连（每轮各取一次，区间来自弹窗配置）
+            wait_sec = random.randint(wait_min, wait_max)
             self._reboot_log(f"{tag} 等待 {wait_sec}s 后重连")
             if stop_event.wait(wait_sec):
                 break
@@ -3600,17 +3556,8 @@ class App(tk.Tk):
                 except Exception:
                     pass
 
+            # 本轮完成：没有轮次间隔配置，直接进入下一轮
             done_rounds = round_no
-            # 8. 最后一轮执行完直接结束，不再等待间隔
-            if round_no >= total_rounds:
-                break
-            if params["mode"] == "fixed":
-                interval = params["interval_fixed"]
-            else:
-                interval = random.randint(params["interval_min"], params["interval_max"])
-            self._reboot_log(f"{tag} 下一轮重启间隔 {interval}s")
-            if stop_event.wait(interval):
-                break
 
         self._reboot_log(f"{tag} 循环结束（完成 {done_rounds}/{total_rounds} 轮）")
 
