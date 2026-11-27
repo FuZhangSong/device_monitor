@@ -20,7 +20,7 @@ from app.config import (MEM_USAGE_THRESHOLD_DEFAULT, get_collect_interval_minute
                        load_config, update_config)
 from app.iputil import normalize_ip
 from app.notify import get_webhook_url, send_wecom_text, take_mem_push_quota
-from app.paths import DB_DIR, HISTORY_DIR, LOG_DIR, STOP_FLAG_FILE, run_log_file
+from app.paths import DB_DIR, HISTORY_DIR, RUN_LOG_DIR, STOP_FLAG_FILE, run_log_file
 from app.remote.shells import ShellCommands
 from app.sql.sqls import COLLECT_FAIL, COLLECT_OK, DB_SCHEMA_VERSION, DatabaseOperations
 from app.ssh_utils import exec_ssh_output, exec_ssh_output_auto, prewarm_codecs
@@ -171,10 +171,11 @@ def clean_old_databases():
         shutil.rmtree(db_dir)
     os.makedirs(db_dir, exist_ok=True)
 
-    log_dir = LOG_DIR
-    if os.path.exists(log_dir):
-        shutil.rmtree(log_dir)
-    os.makedirs(log_dir, exist_ok=True)
+    # 只清空工具自身日志（data/log）；设备日志压缩包在 storage_disk，不受影响
+    run_log_dir = RUN_LOG_DIR
+    if os.path.exists(run_log_dir):
+        shutil.rmtree(run_log_dir)
+    os.makedirs(run_log_dir, exist_ok=True)
 
 
 # 初始化设备数据库（APP表 + CPU总表 + MEM总表 + 磁盘总表 + 负载总表）
@@ -704,8 +705,8 @@ def collect_device(device, round_num, download_logs=False):
         conn.commit()
 
         # ================== 容器数据入库（复用上面那次 top 输出）==================
-        # 原先是追加写 data/log/<ip>/container.log，导致分析要读日志文件；
-        # 现改为每轮写入 container_monitor 表，分析（全部/单独）统一走数据库
+        # 容器数据只写 container_monitor 表，不产生任何日志文件；
+        # 历史上的 data/log/<ip>/container.log 已废弃，分析（全部/单独）统一走数据库
         for c in parse_container_processes(top_raw):
             cursor.execute(DatabaseOperations.INSERT_CONTAINER_MONITOR,
                            (round_num, collect_time, c["pid"], c["name"],
@@ -1242,7 +1243,7 @@ def run():
         close_run_log()
         try:
             if backup_tag == "1":
-                move_and_rename_folders([DB_DIR, LOG_DIR], HISTORY_DIR)
+                move_and_rename_folders([DB_DIR, RUN_LOG_DIR], HISTORY_DIR)
             clean_old_databases()
         finally:
             # 无论备份/清理成功与否，都要恢复日志，否则后续输出全部丢失

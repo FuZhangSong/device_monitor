@@ -38,7 +38,7 @@ from app.config import (DEFAULT_CONFIG, get_collect_interval_minutes, get_concur
                         get_total_rounds, get_web_port, load_config_or_default as load_config,
                         save_config)
 from app.notify import mask_webhook_url, send_test_message, send_wecom_text, webhook_tail
-from app.paths import (BASE_DIR, CONFIG_FILE, DATA_DIR, DB_DIR, HISTORY_DIR, LOG_DIR,
+from app.paths import (BASE_DIR, CONFIG_FILE, DATA_DIR, DB_DIR, HISTORY_DIR, RUN_LOG_DIR,
                    REPORT_HTML_DIR, STOP_FLAG_FILE, ensure_dir)
 from app.iputil import normalize_ip
 from app.sql.sqls import DatabaseOperations
@@ -1772,6 +1772,9 @@ class App(tk.Tk):
         # 循环重启：后台线程 + 停止事件（同样直接走 SSH）
         self._reboot_thread = None
         self._reboot_stop = threading.Event()
+        # 循环重启日志落盘：每轮追加一行，多设备并发写需加锁
+        self._reboot_log_file = None
+        self._reboot_log_lock = threading.Lock()
 
         # 数据
         self._config = load_config()
@@ -2249,7 +2252,7 @@ class App(tk.Tk):
 
     def _show_stat_log(self):
         """分析任务结束后，把 stat.log 内容显示到左侧分析栏目"""
-        stat_log = os.path.join(LOG_DIR, "stat.log")
+        stat_log = os.path.join(RUN_LOG_DIR, "stat.log")
         if not os.path.exists(stat_log):
             self._analysis_dev_label.configure(text="全设备分析结果（stat.log）")
             self._set_analysis_text("分析完成，但未找到 stat.log 文件。")
@@ -3286,10 +3289,35 @@ class App(tk.Tk):
     REBOOT_SSH_ALERT = "设备SSH连接异常"
 
     def _reboot_log(self, line):
-        """循环重启线程写日志：统一回主线程更新控件"""
+        """循环重启线程写日志：界面走主线程，同时追加到 .log 文件（每行带时间戳）"""
         try:
             self.after(0, lambda: self._append_log("reboot", line))
         except Exception:
+            pass
+        self._write_reboot_log_file(f"{_now_text()} {line}")
+
+    def _make_reboot_log_path(self):
+        """本次循环重启的日志文件路径
+
+        统一落在 data/log 下（下载的设备日志在 config 的 storage_disk，不落这里）。
+        """
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        try:
+            os.makedirs(RUN_LOG_DIR, exist_ok=True)
+        except OSError:
+            return None
+        return os.path.join(RUN_LOG_DIR, f"loop_reboot_{stamp}.log")
+
+    def _write_reboot_log_file(self, text):
+        """线程安全地把一行写入日志文件（带时间戳，调用方已拼好）"""
+        path = getattr(self, "_reboot_log_file", None)
+        if not path:
+            return
+        try:
+            with self._reboot_log_lock:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(text + "\n")
+        except OSError:
             pass
 
     def _stop_loop_reboot(self):
@@ -3302,6 +3330,9 @@ class App(tk.Tk):
 
     def _finish_loop_reboot(self):
         """循环重启线程收尾：清空线程引用并刷新按钮状态"""
+        path = self._reboot_log_file
+        if path:
+            self._write_reboot_log_file(f"{_now_text()} [系统] 循环重启结束，日志已保存：{path}")
         self._reboot_thread = None
         try:
             self.after(0, self._refresh_buttons)
@@ -3336,11 +3367,13 @@ class App(tk.Tk):
             return
 
         params = dlg.result
+        self._reboot_log_file = self._make_reboot_log_path()
         self._clear_log("reboot")
-        self._append_log("reboot",
-                         f"[系统] 启动循环重启：{len(self._devices)} 台设备  "
-                         f"总轮次 {params['rounds']} 轮  "
-                         f"重启后等待 {params['wait_min']}~{params['wait_max']}s（随机）")
+        self._reboot_log(
+            f"[系统] 启动循环重启：{len(self._devices)} 台设备  "
+            f"总轮次 {params['rounds']} 轮  "
+            f"重启后等待 {params['wait_min']}~{params['wait_max']}s（随机）")
+        self._reboot_log(f"[系统] 日志文件：{self._reboot_log_file}")
         self._reboot_stop = threading.Event()
         self._reboot_thread = threading.Thread(target=self._do_loop_reboot,
                                                args=(params, self._reboot_stop),
@@ -3496,8 +3529,10 @@ class App(tk.Tk):
                     err = self._save_loop_reboot_pids(ip, "before", _now_text(), prev_pids)
                     if err:
                         self._reboot_log(f"{tag} {err}")
-                    detail = "、".join(f"{n}={p}" for n, p in prev_pids.items())
-                    self._reboot_log(f"{tag} 重启前 PID：{detail or '（无 APP）'}")
+                    if round_no == 1:
+                        # 仅首次采集打印 PID 明细，后续只保留判断结果，避免日志刷屏
+                        detail = "、".join(f"{n}={p}" for n, p in prev_pids.items())
+                        self._reboot_log(f"{tag} 首次采集 PID：{detail or '（无 APP）'}")
 
                 # 3. 下发 reboot（连接随即断开属正常现象）
                 exec_ssh(ssh, "reboot", timeout=15)
@@ -3534,8 +3569,6 @@ class App(tk.Tk):
                     err = self._save_loop_reboot_pids(ip, "after", collect_time, cur_pids)
                     if err:
                         self._reboot_log(f"{tag} {err}")
-                    detail = "、".join(f"{n}={p}" for n, p in cur_pids.items())
-                    self._reboot_log(f"{tag} 重启后 PID：{detail or '（无 APP）'}")
 
                     # 7. 比对：上一次有 PID、本次没有 ⇒ APP 未启动（其余情况不纳入）
                     stopped = [name for name, pid in (prev_pids or {}).items()
@@ -3545,11 +3578,10 @@ class App(tk.Tk):
                         text = "\n".join(
                             f"{ip}：【{collect_time}】{name}未启动！" for name in stopped)
                         self._push_reboot_alert(ip, text)
-                        self._reboot_log(f"{tag} 已推送 APP 未启动告警，退出后续轮次"
-                                         f"（已完成 {done_rounds + 1}/{total_rounds} 轮）")
+                        self._reboot_log(f"{tag} 判断结果：{'、'.join(stopped)} 未启动，"
+                                         f"退出后续轮次（已完成 {done_rounds + 1}/{total_rounds} 轮）")
                         return
-                    else:
-                        self._reboot_log(f"{tag} PID 比对无异常")
+                    self._reboot_log(f"{tag} 判断结果：全部 APP 正常运行")
             finally:
                 try:
                     ssh.close()

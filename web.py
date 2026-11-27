@@ -3,7 +3,7 @@ import argparse
 import sqlite3
 import os
 from app.config import (get_cpu_threshold, get_web_port, load_config)
-from app.paths import (ASSETS_DIR as CHART_JS_DIR, DB_DIR as DB_ROOT, HISTORY_DIR, LOG_DIR,
+from app.paths import (ASSETS_DIR as CHART_JS_DIR, DB_DIR as DB_ROOT, HISTORY_DIR,
                        TEMPLATES_DIR, ensure_dir, list_db_folders)
 from app.sql.sqls import DatabaseOperations
 
@@ -344,7 +344,6 @@ def main():
         raise SystemExit(2)
 
     ensure_dir(DB_ROOT)
-    ensure_dir(LOG_DIR)
 
     # ========== 数据源选择：命令行参数优先（供 GUI 调用），未传参才交互输入 ==========
     parser = argparse.ArgumentParser()

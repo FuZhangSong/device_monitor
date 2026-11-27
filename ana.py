@@ -10,7 +10,7 @@ from app.config import (get_container_cpu_threshold, get_cpu_threshold,
                         get_device_disk_full_rounds, get_device_disk_growth_threshold,
                         get_device_disk_usage_threshold, get_mem_diff_threshold,
                         get_mem_usage_threshold, load_config)
-from app.paths import DB_DIR as DB_ROOT, LOG_DIR, ensure_dir
+from app.paths import DB_DIR as DB_ROOT, RUN_LOG_DIR, ensure_dir
 from app.remote.shells import ShellCommands
 from app.sql.sqls import DatabaseOperations
 from app.ssh_utils import exec_ssh_output_auto
@@ -40,7 +40,7 @@ DB_DIR = DB_ROOT
 
 
 # 统计结果日志文件
-STAT_LOG_FILE = os.path.join(LOG_DIR, "stat.log")
+STAT_LOG_FILE = os.path.join(RUN_LOG_DIR, "stat.log")
 
 
 def _init_config():
@@ -72,7 +72,7 @@ def _init_config():
 
 
 def clean_stat_log():
-    ensure_dir(LOG_DIR)
+    ensure_dir(RUN_LOG_DIR)
     # 打印绝对路径，方便在多个 data 目录下定位生成位置
     print(f"stat.log 生成目录：{os.path.dirname(os.path.abspath(STAT_LOG_FILE))}")
     with open(STAT_LOG_FILE, "w", encoding="utf-8"):
@@ -80,7 +80,7 @@ def clean_stat_log():
 
 
 def write_stat_log(msg):
-    ensure_dir(LOG_DIR)
+    ensure_dir(RUN_LOG_DIR)
     with open(STAT_LOG_FILE, "a", encoding="utf-8") as f:
         f.write(f"{msg}\n")
 

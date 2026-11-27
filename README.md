@@ -34,12 +34,15 @@ dvice_monitor/
 ```
 data/
 ├── db/                 # 各设备 sqlite（<ip>_data.db）
-├── log/                # run_YYYYMMDD.log（按天分文件）、stat.log、各设备系统日志
+├── log/                # 工具自身日志：run_YYYYMMDD.log、stat.log、loop_reboot_*.log
 ├── history/            # 「重新监控-备份」产生的历史库快照
 └── report/
     ├── html/           # index.html、<ip>.html
     └── pdf/            # <ip>.pdf
 ```
+
+设备日志压缩包（`run_*.tar.gz` / `log_*.tar.gz`）下载到 config 的 `storage_disk`（默认 `D:\ift_log`），
+不放在 `data/` 下。
 
 每个设备库里除了业务表，还有一张 **`collect_status`**（每轮一行）记录采集状态：
 `0` = 采集成功，`1` = 采集失败，列名与采集项对应（`connected_status` /

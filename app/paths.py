@@ -45,19 +45,19 @@ STOP_FLAG_FILE = os.path.join(BASE_DIR, "run.stop")
 # ---- 运行期数据（统一收在 data/ 下，可整体删除/迁移）----
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_DIR = os.path.join(DATA_DIR, "db")            # 各设备 sqlite
-LOG_DIR = os.path.join(DATA_DIR, "log")          # 运行日志（按天分文件）、各设备系统日志
+RUN_LOG_DIR = os.path.join(DATA_DIR, "log")      # 工具自身日志：run_YYYYMMDD.log、stat.log、循环重启日志
 HISTORY_DIR = os.path.join(DATA_DIR, "history")  # 备份的历史库
 NOTIFY_STATE_FILE = os.path.join(DATA_DIR, "notify_state.json")  # 告警推送状态（每日额度计数）
 
 
 def run_log_file(when=None):
-    """运行日志文件路径：按日期命名，形如 ``run_20261112.log``
+    """运行日志文件路径：按日期命名，形如 ``data/log/run_20261112.log``
 
     长时间采集跨天时由写入端（run.py 的滚动日志）自动切到新日期的文件，
     所以这里每次调用都返回"当前日期"对应的路径，不要缓存。
     """
     stamp = (when or datetime.now()).strftime("%Y%m%d")
-    return os.path.join(LOG_DIR, f"run_{stamp}.log")
+    return os.path.join(RUN_LOG_DIR, f"run_{stamp}.log")
 
 # ---- 报告产物 ----
 REPORT_DIR = os.path.join(DATA_DIR, "report")

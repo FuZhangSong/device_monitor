@@ -107,7 +107,7 @@ class DatabaseOperations:
             issue_data TEXT
         )
     """
-    # 容器监控（原先只写 data/log/<ip>/container.log，现改为每轮入库）：
+    # 容器监控（容器数据唯一存储位置，每轮入库，不写日志文件）：
     # 一行 = 某一轮某个容器进程的采样，pid 为容器主进程号（重启后会变化），
     # name 为进程命令行（如 /opt/appm_docker），cpu 取 top 输出的 %CPU 列
     CREATE_CONTAINER_MONITOR = """
