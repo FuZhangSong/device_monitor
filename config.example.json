@@ -1,5 +1,4 @@
 {
-    "storage_disk": "D:\\9longtime\\cpulog",
     "disk_usage_threshold": 90,
     "download_concurrency": 3,
     "concurrency": 3,

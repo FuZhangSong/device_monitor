@@ -34,12 +34,12 @@ from app.config import (DEFAULT_CONFIG, get_collect_interval_minutes, get_concur
                         get_device_disk_full_rounds, get_device_disk_growth_threshold,
                         get_device_disk_usage_threshold, get_disk_usage_threshold,
                         get_log_download_interval_hours, get_mem_diff_threshold,
-                        get_mem_push_limit, get_mem_usage_threshold, get_storage_disk,
+                        get_mem_push_limit, get_mem_usage_threshold,
                         get_total_rounds, get_web_port, load_config_or_default as load_config,
                         save_config)
 from app.notify import mask_webhook_url, send_test_message, send_wecom_text, webhook_tail
-from app.paths import (BASE_DIR, CONFIG_FILE, DATA_DIR, DB_DIR, HISTORY_DIR, RUN_LOG_DIR,
-                   REPORT_HTML_DIR, STOP_FLAG_FILE, ensure_dir)
+from app.paths import (BASE_DIR, CONFIG_FILE, DATA_DIR, DB_DIR, DEVICE_LOG_DIR_REL,
+                   HISTORY_DIR, RUN_LOG_DIR, REPORT_HTML_DIR, STOP_FLAG_FILE, ensure_dir)
 from app.iputil import normalize_ip
 from app.sql.sqls import DatabaseOperations
 from app.ssh_utils import prewarm_codecs
@@ -188,10 +188,6 @@ THEME = {
     "check_border": "#9ca3af",    # 未选中 / 选中的方框描边
     "check_disabled": "#d1d5db",  # 禁用态描边与对勾
 }
-
-# 文件夹图标配色（存储磁盘选择按钮，自绘避免依赖 emoji/图片资源）
-FOLDER_FILL = "#f4b942"
-FOLDER_EDGE = "#d99b23"
 
 # 日志区配色（保持深色，便于长时间盯屏）
 LOG_THEME = {
@@ -908,7 +904,7 @@ class DeviceDialog(tk.Toplevel):
 class ConfigDialog(tk.Toplevel):
     """编辑配置对话框：只开放常用参数
 
-    - 存储磁盘：只读，只能通过文件夹图标选择目录；
+    - 设备日志存放路径固定为 data/device_log_files，不在此弹窗出现，仅在主界面显示；
     - 其余项全部手输：整数项按 FIELDS 的 [最小, 最大] 校验，
       内存高低差阈值为小数（最多两位，单位 M）。
     """
@@ -916,7 +912,7 @@ class ConfigDialog(tk.Toplevel):
     # (显示名, config 键, 最小值, 最大值, 小数位数；0 表示整数)
     # 最大值填 None 表示动态上限，见 _resolve_high（当前仅「连续满盘轮数」以总轮次为上限）
     FIELDS = (
-        ("日志存储磁盘清理阈值(%):", "disk_usage_threshold", 1, 99, 0),
+        ("设备日志目录清理阈值(%):", "disk_usage_threshold", 1, 99, 0),
         ("采集间隔(分钟):", "collect_interval_min", 1, 60, 0),
         ("日志下载间隔(小时):", "log_download_interval_hours", 1, 24, 0),
         ("总轮次:", "total_rounds", 1, 100000, 0),
@@ -934,7 +930,6 @@ class ConfigDialog(tk.Toplevel):
 
     # 旧配置缺键时的回填值：用配置模块的 getter 取有效值，避免输入框空白导致无法保存
     FALLBACK_GETTERS = {
-        "storage_disk": get_storage_disk,
         "disk_usage_threshold": get_disk_usage_threshold,
         "collect_interval_min": get_collect_interval_minutes,
         "log_download_interval_hours": get_log_download_interval_hours,
@@ -969,19 +964,9 @@ class ConfigDialog(tk.Toplevel):
         frame = ttk.Frame(self, padding=15)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        # ---- 存储磁盘：只读 + 文件夹图标选择 ----
-        ttk.Label(frame, text="存储磁盘:").grid(row=0, column=0, sticky=tk.W, pady=6)
-        disk_row = ttk.Frame(frame)
-        disk_row.grid(row=0, column=1, sticky=tk.EW, pady=6, padx=(10, 0))
-        self.disk_var = tk.StringVar(value=str(self._initial_text(config, "storage_disk")))
-        disk_entry = ttk.Entry(disk_row, textvariable=self.disk_var, width=28,
-                               state="readonly")
-        disk_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._build_folder_icon(disk_row, self._choose_disk).pack(side=tk.LEFT, padx=(6, 0))
-
         # ---- 其余参数：全部手输 ----
         self.entries = {}
-        for i, (label, key, _lo, _hi, _dec) in enumerate(self.FIELDS, start=1):
+        for i, (label, key, _lo, _hi, _dec) in enumerate(self.FIELDS, start=0):
             ttk.Label(frame, text=label).grid(row=i, column=0, sticky=tk.W, pady=6)
             entry = ttk.Entry(frame, width=31)
             entry.grid(row=i, column=1, sticky=tk.EW, pady=6, padx=(10, 0))
@@ -990,9 +975,9 @@ class ConfigDialog(tk.Toplevel):
 
         frame.columnconfigure(1, weight=1)
 
-        row_hint = len(self.FIELDS) + 1
+        row_hint = len(self.FIELDS)
         ttk.Label(frame,
-                  text="存储磁盘请点击右侧文件夹图标选择；采集间隔 1~60 分钟、日志下载间隔 1~24 小时；"
+                  text="采集间隔 1~60 分钟、日志下载间隔 1~24 小时；"
                        "设备磁盘连续满盘轮数不超过总轮次；内存高低差阈值最多两位小数，其余项填写整数。",
                   style="Muted.TLabel").grid(row=row_hint, column=0, columnspan=2,
                                              sticky=tk.W, pady=(12, 0))
@@ -1013,43 +998,11 @@ class ConfigDialog(tk.Toplevel):
         px, py = parent.winfo_rootx(), parent.winfo_rooty()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         self.geometry(f"+{px + (pw - w) // 2}+{py + (ph - h) // 2}")
-        disk_entry.focus_set()
-
-    @staticmethod
-    def _build_folder_icon(parent, command):
-        """自绘文件夹小图标（24x20 画布，不依赖图片资源）"""
-        canvas = tk.Canvas(parent, width=24, height=20, bg=THEME["bg"],
-                           highlightthickness=1, highlightbackground=THEME["border"],
-                           cursor="hand2")
-        # 文件夹：顶部小标签 + 下方主体
-        canvas.create_rectangle(4, 6, 11, 9, fill=FOLDER_FILL, outline=FOLDER_FILL)
-        canvas.create_rectangle(3, 8, 21, 18, fill=FOLDER_FILL, outline=FOLDER_EDGE)
-        canvas.bind("<Button-1>", lambda e: command())
-        return canvas
-
-    def _choose_disk(self):
-        """选择存储磁盘目录"""
-        initial = self.disk_var.get().strip()
-        if not initial or not os.path.isdir(initial):
-            initial = BASE_DIR
-        path = filedialog.askdirectory(parent=self, title="选择存储磁盘目录",
-                                       initialdir=initial)
-        if path:
-            self.disk_var.set(os.path.abspath(path))
+        self.entries["disk_usage_threshold"].focus_set()
 
     def _on_ok(self):
-        disk = self.disk_var.get().strip()
-        if not disk:
-            messagebox.showwarning("输入错误", "请选择存储磁盘目录", parent=self)
-            return
-        if not os.path.isdir(disk):
-            if not messagebox.askyesno("目录不存在",
-                                       f"目录不存在：\n{disk}\n\n仍要保存吗？",
-                                       parent=self):
-                return
-
         # 值为 str/int/float 混合的配置字典
-        values: dict[str, Any] = {"storage_disk": disk}
+        values: dict[str, Any] = {}
         for label, key, low, high, decimals in self.FIELDS:
             text = self.entries[key].get().strip()
             name = label.rstrip(":：")
@@ -2631,7 +2584,11 @@ class App(tk.Tk):
         """
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                cfg = json.load(f)
+            # 旧版本把设备日志目录配成 storage_disk（盘符绝对路径），现已固定为
+            # data/device_log_files，顺手清掉废弃键，避免下次保存又写回配置
+            cfg.pop("storage_disk", None)
+            return cfg
         except Exception:
             return dict(self._config)
 
@@ -2647,8 +2604,7 @@ class App(tk.Tk):
     # ===================== 配置编辑 =====================
     # config 键 -> 中文名（用于日志提示）
     CONFIG_LABELS = {
-        "storage_disk": "存储磁盘",
-        "disk_usage_threshold": "日志存储磁盘清理阈值",
+        "disk_usage_threshold": "设备日志目录清理阈值",
         "collect_interval_min": "采集间隔",
         "log_download_interval_hours": "日志下载间隔",
         "total_rounds": "总轮次",
@@ -2812,8 +2768,8 @@ class App(tk.Tk):
         self._cfg_text.delete("1.0", tk.END)
         cfg = self._config
         lines = [
-            f"存储磁盘: {cfg.get('storage_disk', 'N/A')}",
-            f"日志存储磁盘清理阈值: {get_disk_usage_threshold(cfg)}%",
+            f"设备日志存放路径: {DEVICE_LOG_DIR_REL}",
+            f"设备日志目录清理阈值: {get_disk_usage_threshold(cfg)}%",
             f"采集间隔: {get_collect_interval_minutes(cfg)} 分钟",
             f"日志下载间隔: {get_log_download_interval_hours(cfg)} 小时",
             f"总轮次: {get_total_rounds(cfg)}",
@@ -3299,7 +3255,7 @@ class App(tk.Tk):
     def _make_reboot_log_path(self):
         """本次循环重启的日志文件路径
 
-        统一落在 data/log 下（下载的设备日志在 config 的 storage_disk，不落这里）。
+        统一落在 data/log 下（下载的设备日志在 data/device_log_files，不落这里）。
         """
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         try:

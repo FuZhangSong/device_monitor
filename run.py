@@ -16,11 +16,12 @@ from app.analysis import MSG_LOG_MISSING, RESTART_BOOT_GAP_SECONDS
 from app.config import (MEM_USAGE_THRESHOLD_DEFAULT, get_collect_interval_minutes,
                        get_concurrency, get_disk_usage_threshold,
                        get_log_download_interval_hours, get_mem_push_limit,
-                       get_mem_usage_threshold, get_storage_disk, get_total_rounds,
+                       get_mem_usage_threshold, get_total_rounds,
                        load_config, update_config)
 from app.iputil import normalize_ip
 from app.notify import get_webhook_url, send_wecom_text, take_mem_push_quota
-from app.paths import DB_DIR, HISTORY_DIR, RUN_LOG_DIR, STOP_FLAG_FILE, run_log_file
+from app.paths import (DB_DIR, DEVICE_LOG_DIR, HISTORY_DIR, RUN_LOG_DIR, STOP_FLAG_FILE,
+                       run_log_file)
 from app.remote.shells import ShellCommands
 from app.sql.sqls import COLLECT_FAIL, COLLECT_OK, DB_SCHEMA_VERSION, DatabaseOperations
 from app.ssh_utils import exec_ssh_output, exec_ssh_output_auto, prewarm_codecs
@@ -93,7 +94,8 @@ def _init_runtime():
     history_rounds = config["history_rounds"]
     ssh_retry_interval = config["ssh_retry_interval_sec"]
     ssh_max_retry = config["ssh_max_retry"]
-    zip_log_path = get_storage_disk(config)
+    # 设备日志存放路径固定为 data/device_log_files，不再作为配置项
+    zip_log_path = DEVICE_LOG_DIR
     disk_usage_threshold = get_disk_usage_threshold(config)
     # 压缩日志下载周期：界面按小时配置（1~24，默认 3），这里换成秒
     log_download_interval_hours = get_log_download_interval_hours(config)
@@ -171,7 +173,7 @@ def clean_old_databases():
         shutil.rmtree(db_dir)
     os.makedirs(db_dir, exist_ok=True)
 
-    # 只清空工具自身日志（data/log）；设备日志压缩包在 storage_disk，不受影响
+    # 只清空工具自身日志（data/log）；设备日志压缩包在 data/device_log_files，不受影响
     run_log_dir = RUN_LOG_DIR
     if os.path.exists(run_log_dir):
         shutil.rmtree(run_log_dir)

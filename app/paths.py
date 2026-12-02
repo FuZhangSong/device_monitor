@@ -47,6 +47,10 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_DIR = os.path.join(DATA_DIR, "db")            # 各设备 sqlite
 RUN_LOG_DIR = os.path.join(DATA_DIR, "log")      # 工具自身日志：run_YYYYMMDD.log、stat.log、循环重启日志
 HISTORY_DIR = os.path.join(DATA_DIR, "history")  # 备份的历史库
+# 设备日志压缩包（run_*.tar.gz / log_*.tar.gz）落盘目录，固定不可配置
+DEVICE_LOG_DIR = os.path.join(DATA_DIR, "device_log_files")
+# 界面展示用的相对路径：相对可写根目录，源码/打包后都显示 data/device_log_files
+DEVICE_LOG_DIR_REL = os.path.relpath(DEVICE_LOG_DIR, BASE_DIR).replace(os.sep, "/")
 NOTIFY_STATE_FILE = os.path.join(DATA_DIR, "notify_state.json")  # 告警推送状态（每日额度计数）
 
 

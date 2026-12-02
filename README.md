@@ -36,13 +36,15 @@ data/
 ├── db/                 # 各设备 sqlite（<ip>_data.db）
 ├── log/                # 工具自身日志：run_YYYYMMDD.log、stat.log、loop_reboot_*.log
 ├── history/            # 「重新监控-备份」产生的历史库快照
+├── device_log_files/   # 设备日志压缩包 run_*.tar.gz / log_*.tar.gz（固定目录）
 └── report/
     ├── html/           # index.html、<ip>.html
     └── pdf/            # <ip>.pdf
 ```
 
-设备日志压缩包（`run_*.tar.gz` / `log_*.tar.gz`）下载到 config 的 `storage_disk`（默认 `D:\ift_log`），
-不放在 `data/` 下。
+设备日志压缩包（`run_*.tar.gz` / `log_*.tar.gz`）固定下载到 `data/device_log_files/`；
+界面「编辑配置」中「设备日志存放路径」只读显示相对路径 `data/device_log_files`，不可修改，
+不再需要配置盘符（单盘机器也能正常使用）。
 
 每个设备库里除了业务表，还有一张 **`collect_status`**（每轮一行）记录采集状态：
 `0` = 采集成功，`1` = 采集失败，列名与采集项对应（`connected_status` /
@@ -102,7 +104,8 @@ python report.py --no-compress               # 不压缩 PDF
 
 ## 配置说明（config.json）
 
-关键项：`storage_disk`（日志落盘目录）、`collect_interval_min`（采集间隔分钟，1~60，默认 15）、
+关键项：`disk_usage_threshold`（设备日志目录清理阈值 %，1~99，默认 90）、
+`collect_interval_min`（采集间隔分钟，1~60，默认 15）、
 `log_download_interval_hours`（压缩日志下载周期，小时，1~24，默认 3）、
 `total_rounds`（总轮次）、`history_rounds`、`cpu_warning_threshold`、
 `container_cpu_warning_threshold`（容器 CPU 越限阈值，独立于 APP）、

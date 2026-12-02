@@ -18,7 +18,7 @@ def clean_old_logs_when_disk_full(zip_log_path, threshold: float = 90.0):
       - 仅处理压缩日志文件（.tar.gz/.tgz），跳过目录与其他文件
       - 从最旧的文件开始删除，最新的 1 个文件始终保留
       - 删到仅剩最新文件仍超阈值时停止，并给出提示
-    :param zip_log_path: 日志/下载目录路径
+    :param zip_log_path: 设备日志目录（data/device_log_files）
     :param threshold: 磁盘占用阈值（百分比）
     """
     # 1. 检查日志目录是否存在，不存在直接返回
@@ -26,9 +26,9 @@ def clean_old_logs_when_disk_full(zip_log_path, threshold: float = 90.0):
         print(f"日志目录不存在：{zip_log_path}，无需清理")
         return
 
-    # 2. 获取磁盘使用信息
+    # 2. 获取目录所在磁盘的使用信息（目录已是绝对路径，直接取所在卷）
     try:
-        disk = shutil.disk_usage(f"{zip_log_path[0:2]}/")
+        disk = shutil.disk_usage(os.path.abspath(zip_log_path))
     except Exception as e:
         print(f"获取磁盘信息失败：{str(e)}")
         return

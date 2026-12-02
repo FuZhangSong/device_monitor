@@ -13,7 +13,6 @@ from app.paths import CONFIG_FILE
 
 # 配置文件缺失时使用的默认值（GUI 首次启动、脚本容错）
 DEFAULT_CONFIG = {
-    "storage_disk": "D:\\ift_log",
     "disk_usage_threshold": 90,
     "download_concurrency": 3,   # 已废弃：由 concurrency 取代，仅为兼容旧配置保留
     "concurrency": 3,
@@ -81,9 +80,6 @@ CONTAINER_CPU_THRESHOLD_MAX = 100
 MEM_DIFF_THRESHOLD_DEFAULT = 1.0
 MEM_DIFF_THRESHOLD_MIN = 0.0
 MEM_DIFF_THRESHOLD_MAX = 100000.0
-
-# 存储磁盘（本地下载目录）默认值
-STORAGE_DISK_DEFAULT = "D:\\ift_log"
 
 # Web 服务端口，范围 [1, 65535]
 WEB_PORT_DEFAULT = 5000
@@ -286,13 +282,6 @@ def get_mem_diff_threshold(cfg):
     except (TypeError, ValueError):
         value = MEM_DIFF_THRESHOLD_DEFAULT
     return max(MEM_DIFF_THRESHOLD_MIN, min(MEM_DIFF_THRESHOLD_MAX, value))
-
-
-def get_storage_disk(cfg):
-    """读取存储磁盘（本地下载目录）；缺键/空白时用默认值"""
-    raw = cfg.get("storage_disk")
-    text = str(raw).strip() if raw is not None else ""
-    return text or STORAGE_DISK_DEFAULT
 
 
 def get_web_port(cfg):
