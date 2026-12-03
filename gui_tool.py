@@ -2796,7 +2796,7 @@ class App(tk.Tk):
             f"并发数: {get_concurrency(cfg)}",
             f"每日内存告警: {get_mem_push_limit(cfg)} 次/设备",
             f"企业微信推送: {self._webhook_status_text(cfg)}",
-            f"SSH重试间隔: {cfg.get('ssh_retry_interval_sec', 'N/A')} 秒",
+            f"循环重启SSH重试间隔: {cfg.get('ssh_retry_interval_sec', 'N/A')} 秒",
             f"SSH最大重试: {cfg.get('ssh_max_retry', 'N/A')}",
             f"CPU告警阈值: {get_cpu_threshold(cfg)}%",
             f"容器CPU阈值: {get_container_cpu_threshold(cfg)}%",
