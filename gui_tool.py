@@ -91,6 +91,15 @@ def _ssh_connect(device):
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             ssh.connect(ip, port=port, username=device.get("username", ""),
                         password=device.get("password", ""), timeout=15)
+            # 保活：加压、循环重启等任务会长时间复用同一条连接，中间可能有几十秒到
+            # 几分钟没有命令；不发保活包会被设备端 sshd 按空闲超时断开，下一次执行
+            # 就会报 "SSH session not active"
+            try:
+                transport = ssh.get_transport()
+                if transport is not None:
+                    transport.set_keepalive(30)
+            except Exception:
+                pass
             return ssh, None
         except Exception as e:
             last_error = e
@@ -103,6 +112,17 @@ def _ssh_connect(device):
                 continue
             return None, last_error
     return None, last_error
+
+
+def _ssh_is_active(ssh):
+    """连接是否仍然可用（transport 存在且未关闭）"""
+    if ssh is None:
+        return False
+    try:
+        transport = ssh.get_transport()
+        return transport is not None and transport.is_active()
+    except Exception:
+        return False
 
 
 # ===================== 外观主题（浅色卡片风） =====================
@@ -3155,6 +3175,26 @@ class App(tk.Tk):
             self._stress_log(f"{tag} SSH 连接失败：{error}")
             return
 
+        def ensure_ssh():
+            """执行命令前确认连接可用，断开则重连；返回可用连接（失败为 None）"""
+            nonlocal ssh
+            if _ssh_is_active(ssh):
+                return ssh
+            if ssh is not None:
+                self._stress_log(f"{tag} SSH 会话已断开，正在重连...")
+                try:
+                    ssh.close()
+                except Exception:
+                    pass
+                ssh = None
+            new_ssh, connect_error = _ssh_connect(device)
+            if new_ssh is None:
+                self._stress_log(f"{tag} SSH 重连失败：{connect_error}")
+            else:
+                ssh = new_ssh
+                self._stress_log(f"{tag} SSH 已重连")
+            return ssh
+
         stopped = False
         row_id = None
         record = None
@@ -3162,6 +3202,11 @@ class App(tk.Tk):
         rounds_failed = 0
         result_status = "完成"
         try:
+            # 连接可能在建连后/轮次空闲期间被设备端断开，执行前先确认并按需重连
+            if ensure_ssh() is None:
+                result_status = "失败：SSH 连接不可用"
+                self._stress_log(f"{tag} SSH 连接不可用，无法执行加压")
+                return
             cores_text, _, _ = exec_ssh(ssh, "nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo",
                                         timeout=15)
             try:
@@ -3181,8 +3226,16 @@ class App(tk.Tk):
                     stopped = True
                     break
                 cmd = f"stress --cpu {workers} --timeout {duration}s -q"
+                if ensure_ssh() is None:
+                    rounds_failed += 1
+                    record["detail"].append(f"第 {rnd} 轮 失败：SSH 连接不可用")
+                    self._stress_log(f"{tag} 第 {rnd}/{rounds} 轮跳过：SSH 连接不可用")
+                    break
                 self._stress_log(f"{tag} 第 {rnd}/{rounds} 轮开始：{cmd}")
                 out, err, status = exec_ssh(ssh, cmd, timeout=duration + 60)
+                if status != 0 and not _ssh_is_active(ssh):
+                    self._stress_log(f"{tag} 加压过程中会话断开（{err or '无输出'}），"
+                                     f"下一轮开始前会自动重连")
                 if status == 0:
                     rounds_done += 1
                     record["detail"].append(f"第 {rnd} 轮 完成（{duration}s）")
@@ -3220,8 +3273,11 @@ class App(tk.Tk):
             if stopped or stop_event.is_set():
                 # 停止时远端 stress 可能还在跑，主动清理，避免设备一直被压着。
                 # 匹配式写成 "stress --cpu [0-9]"，避免 pkill 把执行它的这条 shell 也杀掉
-                exec_ssh(ssh, 'pkill -f "stress --cpu [0-9]" >/dev/null 2>&1; echo cleaned', timeout=15)
-                self._stress_log(f"{tag} 已停止，并清理远端 stress 进程")
+                if ensure_ssh() is not None:
+                    exec_ssh(ssh, 'pkill -f "stress --cpu [0-9]" >/dev/null 2>&1; echo cleaned', timeout=15)
+                    self._stress_log(f"{tag} 已停止，并清理远端 stress 进程")
+                else:
+                    self._stress_log(f"{tag} 已停止，连接不可用，远端 stress 会按 --timeout 自行退出")
             try:
                 ssh.close()
             except Exception:
