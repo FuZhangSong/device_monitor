@@ -3,6 +3,8 @@ import paramiko
 import time
 import datetime
 import os
+import random
+import socket
 import threading
 import shutil
 import signal
@@ -35,6 +37,10 @@ logging.getLogger("paramiko.transport").setLevel(logging.WARNING)
 # 全局退出标志，用于优雅停止所有线程
 SHUTDOWN_FLAG = threading.Event()
 
+# SSH 连接失败后的重试间隔（秒）：1~2 秒随机抖动。原先是固定 30 秒，
+# 网络故障时多台设备会把整轮采集拖长 1~2 分钟，且同一时刻集中重连会加剧拥塞
+SSH_RETRY_JITTER_SECONDS = (1.0, 2.0)
+
 # 运行日志写入器与当前句柄（句柄需可随时关闭，否则无法删除/移动 log 目录）
 _log_file = None
 
@@ -50,7 +56,6 @@ devices = []
 collect_interval = 0
 total_rounds = 0
 history_rounds = 0
-ssh_retry_interval = 0
 ssh_max_retry = 0
 zip_log_path = ""
 disk_usage_threshold = 0
@@ -69,7 +74,7 @@ next_log_download_at = 0.0
 def _init_runtime():
     """读取配置并构造日志下载器（幂等：已初始化则直接返回）"""
     global apps, devices, collect_interval, total_rounds, history_rounds
-    global ssh_retry_interval, ssh_max_retry, zip_log_path, disk_usage_threshold
+    global ssh_max_retry, zip_log_path, disk_usage_threshold
     global log_downloader, log_download_interval_sec, mem_usage_threshold
     if log_downloader is not None:
         return
@@ -92,7 +97,6 @@ def _init_runtime():
     collect_interval = interval_min * 60
     total_rounds = get_total_rounds(config)
     history_rounds = config["history_rounds"]
-    ssh_retry_interval = config["ssh_retry_interval_sec"]
     ssh_max_retry = config["ssh_max_retry"]
     # 设备日志存放路径固定为 data/device_log_files，不再作为配置项
     zip_log_path = DEVICE_LOG_DIR
@@ -609,6 +613,20 @@ def parse_container_processes(top_text):
     return rows
 
 
+def _is_permanent_ssh_error(exc):
+    """是否为重试也无法恢复的永久错误（认证失败 / 主机密钥不符 / 地址或参数非法）。
+
+    这类错误直接跳过本轮；超时、连接重置、banner 读取失败等瞬时错误才继续重试。
+    """
+    return isinstance(exc, (
+        paramiko.AuthenticationException,                  # 密码/密钥错误、认证方式不支持
+        paramiko.BadHostKeyException,                      # 主机密钥与已知记录不一致
+        paramiko.ssh_exception.PasswordRequiredException,  # 私钥需要口令
+        socket.gaierror,                                   # 主机名解析失败
+        ValueError,                                        # 端口等参数非法
+    ))
+
+
 # 采集单台设备
 def collect_device(device, round_num, download_logs=False):
     """采一台设备一轮的数据。
@@ -636,8 +654,11 @@ def collect_device(device, round_num, download_logs=False):
         except Exception as e:
             print(f"[{ip}] SSH连接失败 {retry + 1}/{ssh_max_retry}：{e}")
             ssh = None
+            if _is_permanent_ssh_error(e):
+                print(f"[{ip}] 认证或配置类错误，重试无法恢复，跳过本轮")
+                break
             if retry < ssh_max_retry - 1:
-                time.sleep(ssh_retry_interval)
+                time.sleep(random.uniform(*SSH_RETRY_JITTER_SECONDS))
     if not ssh:
         print(f"[{ip}] SSH最终失败，跳过本轮")
         # 本轮采集失败也要留痕：connected_status=1，其余采集项保持预置的 1（失败）
