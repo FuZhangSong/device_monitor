@@ -279,12 +279,17 @@ class DatabaseOperations:
             SELECT collect_time,
                    CAST(strftime('%s', collect_time) AS INTEGER) - CAST(uptime * 60 AS INTEGER) AS boot_epoch,
                    LAG(CAST(strftime('%s', collect_time) AS INTEGER) - CAST(uptime * 60 AS INTEGER))
-                       OVER (ORDER BY collect_time) AS prev_boot_epoch
+                       OVER (ORDER BY collect_time) AS prev_boot_epoch,
+                   LAG(CAST(strftime('%s', collect_time) AS INTEGER))
+                       OVER (ORDER BY collect_time) AS prev_collect_epoch
             FROM uptime
             WHERE uptime IS NOT NULL AND uptime != ''
         ) t
         WHERE t.prev_boot_epoch IS NOT NULL
           AND t.boot_epoch - t.prev_boot_epoch > ?
+          -- 启动时刻不能早于上一次采样（留 60s 容差）：否则只是采集时间/精度抖动
+          -- 让“早就存在的启动时刻”算偏了，并不是本次采样区间内真的重启
+          AND t.boot_epoch > t.prev_collect_epoch - 60
         ORDER BY t.collect_time ASC
     """
     # 当前轮次告警推送用：该轮最后一次总内存采样的占用率（口径与 QUERY_MEM_USED 一致）
@@ -304,13 +309,17 @@ class DatabaseOperations:
             SELECT collect_time, round,
                    CAST(strftime('%s', collect_time) AS INTEGER) - CAST(uptime * 60 AS INTEGER) AS boot_epoch,
                    LAG(CAST(strftime('%s', collect_time) AS INTEGER) - CAST(uptime * 60 AS INTEGER))
-                       OVER (ORDER BY collect_time) AS prev_boot_epoch
+                       OVER (ORDER BY collect_time) AS prev_boot_epoch,
+                   LAG(CAST(strftime('%s', collect_time) AS INTEGER))
+                       OVER (ORDER BY collect_time) AS prev_collect_epoch
             FROM uptime
             WHERE uptime IS NOT NULL AND uptime != ''
         ) t
         WHERE t.round = ?
           AND t.prev_boot_epoch IS NOT NULL
           AND t.boot_epoch - t.prev_boot_epoch > ?
+          -- 与 QUERY_DEVICE_RESTART_POINTS 同口径：启动时刻必须落在本次采样区间内
+          AND t.boot_epoch > t.prev_collect_epoch - 60
         ORDER BY t.collect_time ASC
     """
     QUERY_CPU_TOTAL = """

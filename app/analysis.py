@@ -217,7 +217,8 @@ def device_stat_lines(ip, apps, cpu_threshold, mem_diff_threshold, sink,
             # ====================== 【设备重启次数与重启时间点】======================
             # uptime 表存的是“分钟”（见 run.py parse_uptime：/proc/uptime 秒数 / 60），
             # 故 启动时刻 = collect_time - uptime * 60；某次采样算出的启动时刻比上次明显向后前移，
-            # 说明设备在此期间重新启动，该新的启动时刻即为精确的重启时间点
+            # 且该启动时刻落在本次采样区间内，说明设备在此期间重新启动，该新的启动时刻即为精确的重启时间点
+            # （只比“前移”不比区间会把采集延迟/精度抖动算成重启，曾误报整机重启）
             cursor.execute(DatabaseOperations.QUERY_DEVICE_RESTART_POINTS, (RESTART_BOOT_GAP_SECONDS,))
             restart_rows = cursor.fetchall()
             if restart_rows:

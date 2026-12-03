@@ -352,9 +352,10 @@ def exec_ssh(ssh, cmd, encoding="utf-8"):
 # 解析设备运行时长
 def parse_uptime(uptime):
     try:
-        formate_uptime = int(float(uptime) / 60)
-        return formate_uptime
-    except:
+        # 保留分钟的小数部分：原先 int() 截断到整分钟，反推启动时刻会有 ±60s 误差，
+        # 相邻两轮误差叠加后会超过重启判定阈值，造成误报
+        return round(float(uptime) / 60, 2)
+    except Exception:
         return ""
 
 
@@ -522,6 +523,37 @@ def _parse_batch_app_size(text):
     return result
 
 
+def _recheck_missing_app_pids(ssh, cursor, app_names, app_basic, attempts=2):
+    """对批量 ps 里没取到 pid 的 APP 单独复查，返回补全后的 app_basic。
+
+    设备忙时 pidof 偶尔会漏掉个别 APP（批量输出中该行 pid 为空），只凭一轮
+    就判「APP 未启动」会误报（192.168.81.114 的 comMonitor 出现过一次）。
+    这里只复查“历史上曾经有 pid”的 APP（设备上根本没装的不探测），
+    最多再补查 attempts 次（连同批量那次共 3 次）。
+    """
+    if not app_basic:
+        return app_basic
+    missing = [name for name in app_names if not (app_basic.get(name) or {}).get("pid")]
+    if not missing:
+        return app_basic
+    try:
+        cursor.execute(DatabaseOperations.QUERY_APP_EVER_HAD_PID)
+        ever_pid = {row[0] for row in cursor.fetchall() if row[1]}
+    except sqlite3.Error:
+        return app_basic
+    for name in missing:
+        if name not in ever_pid:
+            continue
+        for idx in range(attempts):
+            info = _parse_batch_app_basic(
+                exec_ssh(ssh, ShellCommands.batch_app_basic([name]))).get(name)
+            if info and info.get("pid"):
+                app_basic[name] = info
+                print(f"[APP复查] {name} 第 {idx + 1} 次补查取到 pid={info['pid']}")
+                break
+    return app_basic
+
+
 def parse_top_output(top_text, pid_set):
     """解析一次 top 输出：返回 (总CPU行, Load行, {pid: cpu})"""
     cpu_line = None
@@ -614,6 +646,10 @@ def collect_device(device, round_num, download_logs=False):
         save_collect_status(ip, db_name, round_num, collect_time, failed_status)
         return
 
+    # 连接成功后再刷新采集时间：uptime 紧接其后读取，用它反推启动时刻才不会把
+    # SSH 重试耗时算成“设备晚启动”（曾导致多台设备误报整机重启）
+    collect_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
     status = new_collect_status()
     status["connected_status"] = COLLECT_OK     # 设备已连上，下面逐项记录采集结果
     conn = sqlite3.connect(db_name, check_same_thread=False)
@@ -635,6 +671,8 @@ def collect_device(device, round_num, download_logs=False):
         app_basic_raw = exec_ssh(ssh, ShellCommands.batch_app_basic(app_names))
         mark_status(status, "ps_status", bool(app_basic_raw))
         app_basic = _parse_batch_app_basic(app_basic_raw)
+        # 批量结果里缺 pid 的 APP 再单独补查，避免一次 pidof 抖动被当成“APP 未启动”
+        app_basic = _recheck_missing_app_pids(ssh, cursor, app_names, app_basic)
 
         # 2) 一次 top：同时拿所有 APP 的 CPU、总 CPU / Load、容器进程
         top_raw = exec_ssh(ssh, ShellCommands.TOP)
@@ -838,7 +876,7 @@ def push_round_alerts(round_num):
     1. 总内存占用越限（> 配置项 mem_usage_threshold，默认 85%）：
        设备IP：【采集时间】内存越限，当前总占用X%！
        （额度按设备独立计数：每台设备每天最多 mem_push_daily_limit 次，过日清零）
-    2. 整机重启（启动时刻较上一采样明显后移）：
+    2. 整机重启（启动时刻较上一采样明显后移，且落在本次采样区间内）：
        设备IP：【重启时间】整机重启！
     3. APP 未启动（上一轮有 pid、本轮没有）：
        设备IP：【采集时间】app名称未启动！

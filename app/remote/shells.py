@@ -98,11 +98,13 @@ class ShellCommands:
 
             APP|名称|pid|etime|vmrss_kb|fd
 
-        pid 取不到（进程未运行）时后 4 段为空 → run._parse_batch_app_basic
+        pid 取不到（进程未运行）时后 4 段为空 → run._parse_batch_app_basic；
+        pidof 返回多个 pid（同名进程）时取第一个。
         """
         names = " ".join(shlex.quote(name) for name in app_names)
         cmd = '''for a in __NAMES__; do
   p=$(pidof $a);
+  p=${p%% *};
   case "$p" in
     ''|*[!0-9]*)
       echo "APP|$a||||";;
