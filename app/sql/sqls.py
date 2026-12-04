@@ -517,11 +517,12 @@ class DatabaseOperations:
     # 与 QUERY_APP_RESTART_START_TIMES 同口径），限定轮次、覆盖全部 APP；
     # collect_time 为发现时刻，app_start_time 为 collect_time - run_time 反推的重启时刻。
     #
-    # 关键约束 prev_round = round - 1：只比较紧邻的上一轮。
-    # 中间断档（APP 停了几轮后又起来、或设备整轮没采到）说明"上一轮根本没有该 APP"，
-    # 不属于重启 —— 停掉那几轮已经由「APP 未启动」告警覆盖，这里不能再补一条"重启"。
+    # 比较对象：同一 APP 在本轮之前、最近一条 pid 非空的记录。
+    # 子查询先把空 pid 剔除，LAG 自动取到这条记录，因此不再要求它必须是紧邻的
+    # 上一轮——上一轮 pid 为空（设备忙漏采 / 整轮采集失败）时，仍能与更早一条
+    # 有效记录比较，不会漏推重启。跨空档带来的时间风险由下面的时间校验兜底。
     #
-    # 时间有效性校验：反推出的启动时刻必须落在上一轮采样与本轮采样之间。
+    # 时间有效性校验：反推出的启动时刻必须落在上一条有效采样与本轮采样之间。
     # 反推时间明显偏早（例如算出 11-26，而本轮已是 12-04）说明 run_time 与 pid
     # 对不上（pidof 采到短命同名进程），不是真重启，直接不推送。
     QUERY_ROUND_APP_RESTARTS = """
@@ -532,14 +533,12 @@ class DatabaseOperations:
             SELECT collect_time, round, app_name, pid, run_time,
                    LAG(pid) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_pid,
                    LAG(run_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_run_time,
-                   LAG(collect_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_collect_time,
-                   LAG(round) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_round
+                   LAG(collect_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_collect_time
             FROM app_monitor
             WHERE pid IS NOT NULL AND pid != ''
         ) t
         WHERE t.round = ?
           AND t.prev_pid IS NOT NULL
-          AND t.prev_round = t.round - 1
           AND (t.pid != t.prev_pid
                OR (t.run_time IS NOT NULL AND t.run_time != ''
                    AND t.prev_run_time IS NOT NULL AND t.prev_run_time != ''
