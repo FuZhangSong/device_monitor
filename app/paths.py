@@ -63,6 +63,16 @@ def run_log_file(when=None):
     stamp = (when or datetime.now()).strftime("%Y%m%d")
     return os.path.join(RUN_LOG_DIR, f"run_{stamp}.log")
 
+
+def device_cmd_log_file(ip, when=None):
+    """某台设备的采集命令原始输出日志：``data/log/<设备IP>/cmd_YYYYMMDD.log``
+
+    采集期间在该设备上执行的每条命令（命令文本、退出状态、耗时、stdout/stderr）
+    都追加到这里。按设备 IP 分目录、按当天日期分文件，跨天由写入端自动切换。
+    """
+    stamp = (when or datetime.now()).strftime("%Y%m%d")
+    return os.path.join(RUN_LOG_DIR, ip, f"cmd_{stamp}.log")
+
 # ---- 报告产物 ----
 REPORT_DIR = os.path.join(DATA_DIR, "report")
 REPORT_HTML_DIR = os.path.join(REPORT_DIR, "html")

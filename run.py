@@ -23,10 +23,11 @@ from app.config import (MEM_USAGE_THRESHOLD_DEFAULT, get_collect_interval_minute
 from app.iputil import normalize_ip
 from app.notify import get_webhook_url, send_wecom_text, take_mem_push_quota
 from app.paths import (DB_DIR, DEVICE_LOG_DIR, HISTORY_DIR, RUN_LOG_DIR, STOP_FLAG_FILE,
-                       run_log_file)
+                       device_cmd_log_file, run_log_file)
 from app.remote.shells import ShellCommands
 from app.sql.sqls import COLLECT_FAIL, COLLECT_OK, DB_SCHEMA_VERSION, DatabaseOperations
-from app.ssh_utils import exec_ssh_output, exec_ssh_output_auto, prewarm_codecs
+from app.ssh_utils import exec_ssh as _exec_ssh_raw
+from app.ssh_utils import exec_ssh_output_auto, prewarm_codecs
 from app.storage.log_download import LogDownloader
 from app.storage.disk_cleaner import clean_old_logs_when_disk_full
 
@@ -348,9 +349,25 @@ def save_collect_status(ip, db_name, round_num, collect_time, status):
         print(f"[{ip}] 采集状态写入失败（round={round_num}）：{e}")
 
 
+# 采集场景当前正在处理的设备 IP（每台设备一个线程，用 thread local 隔离）
+_DEVICE_CTX = threading.local()
+
+
+def _set_current_device_ip(ip):
+    """标记当前线程正在采集的设备，供命令日志选择 data/log/<IP>/ 目录"""
+    _DEVICE_CTX.ip = ip
+
+
 # SSH命令执行（采集场景：只要输出文本，失败返回空串；统一实现见 app/ssh_utils.py）
 def exec_ssh(ssh, cmd, encoding="utf-8"):
-    return exec_ssh_output(ssh, cmd, timeout=20, encoding=encoding)
+    """执行采集命令，并把命令与原始输出写入 data/log/<设备IP>/cmd_YYYYMMDD.log
+
+    返回值语义与 exec_ssh_output 保持一致：失败或 stderr 非空时返回空串。
+    """
+    started = time.time()
+    out, err, status = _exec_ssh_raw(ssh, cmd, timeout=20, encoding=encoding)
+    _write_device_cmd_log(cmd, out, err, status, time.time() - started)
+    return out if out and not err else ""
 
 
 # 解析设备运行时长
@@ -635,6 +652,7 @@ def collect_device(device, round_num, download_logs=False):
     保证同一次下载覆盖全部设备，也不会多台线程重复触发。
     """
     ip = device["ip"]
+    _set_current_device_ip(ip)
     user = device["username"]
     pwd = device["password"]
     port = device["port"]
@@ -1181,6 +1199,53 @@ class _DateRollingLog:
             self._file = None
 
 
+# ===================== 设备命令日志 =====================
+# 采集期间在设备上执行的每条命令及其原始输出，按设备 IP 分目录、按日期分文件：
+#   data/log/192.168.81.104/cmd_20261204.log
+_CMD_LOG_WRITERS = {}
+_CMD_LOG_WRITERS_LOCK = threading.Lock()
+
+
+def _device_cmd_writer(ip):
+    """取（或创建）某台设备的命令日志写入器；每个 IP 一个 _DateRollingLog 实例"""
+    with _CMD_LOG_WRITERS_LOCK:
+        writer = _CMD_LOG_WRITERS.get(ip)
+        if writer is None:
+            writer = _DateRollingLog(lambda: device_cmd_log_file(ip))
+            _CMD_LOG_WRITERS[ip] = writer
+        return writer
+
+
+def _write_device_cmd_log(cmd, out, err, status, elapsed):
+    """把一条采集命令及其原始输出追加到该设备的日志文件。
+
+    当前线程没有标记设备（非采集场景）时不写；任何写失败都静默跳过，绝不影响采集。
+    """
+    ip = getattr(_DEVICE_CTX, "ip", "")
+    if not ip:
+        return
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    text = (
+        f"\n[{ts}] 命令: {cmd}\n"
+        f"[{ts}] 状态: {status}  耗时: {elapsed:.2f}s\n"
+        f"[{ts}] 输出:\n{out if out else '（空）'}\n"
+    )
+    if err:
+        text += f"[{ts}] 错误:\n{err}\n"
+    try:
+        _device_cmd_writer(ip).write(text)
+    except Exception:
+        pass
+
+
+def close_device_cmd_logs():
+    """关闭全部设备命令日志句柄（进程退出时调用）"""
+    with _CMD_LOG_WRITERS_LOCK:
+        for writer in _CMD_LOG_WRITERS.values():
+            writer.close()
+        _CMD_LOG_WRITERS.clear()
+
+
 def close_run_log():
     """关闭运行日志并还原标准输出
 
@@ -1233,6 +1298,7 @@ def setup_run_log(log_path=None):
 
 # 进程正常/异常退出时都关闭日志文件句柄
 atexit.register(close_run_log)
+atexit.register(close_device_cmd_logs)
 
 
 def stop_requested():
