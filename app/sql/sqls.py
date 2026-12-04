@@ -14,6 +14,11 @@ DB_SCHEMA_VERSION = 2
 COLLECT_OK = 0
 COLLECT_FAIL = 1
 
+# APP 重启时刻（collect_time - run_time 反推）必须落在「上一轮采样 ~ 本轮采样」之间，
+# 否则说明 run_time 与 pid 不匹配（例如 pidof 采到短命同名进程），不能算真重启。
+# 下界允许早于上一轮采样这么多秒，用于容忍设备与监控机之间的时钟偏差。
+APP_RESTART_TIME_TOLERANCE_SECONDS = 300
+
 
 class DatabaseOperations:
     CREATE_APP_MONITOR = """
@@ -475,13 +480,21 @@ class DatabaseOperations:
         FROM app_monitor
         WHERE app_name = ?
     """
+    # 报告/分析侧：每个 APP 的历史重启启动时刻。
+    # 与推送侧 QUERY_ROUND_APP_RESTARTS 同口径：反推出的启动时刻必须落在
+    # 「上一个有 pid 的采样 ~ 本次采样」之间，否则说明 run_time 与 pid 对不上
+    # （pidof 采到短命同名进程），不能算重启。
+    #
+    # 与推送侧的唯一区别：这里不要求 prev_round = round - 1。
+    # 分析要覆盖全部历史，中间断档后重新出现的 APP 也要能统计到。
     QUERY_APP_RESTART_START_TIMES = """
         SELECT t.collect_time,
                datetime(CAST(strftime('%s', t.collect_time) AS INTEGER) - CAST(t.run_time AS INTEGER), 'unixepoch') AS app_start_time
         FROM (
             SELECT collect_time, pid, run_time,
                    LAG(pid) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_pid,
-                   LAG(run_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_run_time
+                   LAG(run_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_run_time,
+                   LAG(collect_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_collect_time
             FROM app_monitor
             WHERE app_name = ? AND pid IS NOT NULL AND pid != ''
         ) t
@@ -490,8 +503,16 @@ class DatabaseOperations:
                OR (t.run_time IS NOT NULL AND t.run_time != ''
                    AND t.prev_run_time IS NOT NULL AND t.prev_run_time != ''
                    AND CAST(t.run_time AS INTEGER) < CAST(t.prev_run_time AS INTEGER)))
+          AND t.run_time IS NOT NULL
+          AND TRIM(t.run_time) <> ''
+          AND CAST(t.run_time AS INTEGER) > 0
+          AND datetime(CAST(strftime('%s', t.collect_time) AS INTEGER)
+                       - CAST(t.run_time AS INTEGER), 'unixepoch')
+              BETWEEN datetime(CAST(strftime('%s', t.prev_collect_time) AS INTEGER)
+                               - {tol}, 'unixepoch')
+                  AND t.collect_time
         ORDER BY t.collect_time ASC
-    """
+    """.format(tol=APP_RESTART_TIME_TOLERANCE_SECONDS)
     # 当前轮次告警推送用：该轮 APP 重启点（pid 变化或 run_time 回退即重启，
     # 与 QUERY_APP_RESTART_START_TIMES 同口径），限定轮次、覆盖全部 APP；
     # collect_time 为发现时刻，app_start_time 为 collect_time - run_time 反推的重启时刻。
@@ -499,6 +520,10 @@ class DatabaseOperations:
     # 关键约束 prev_round = round - 1：只比较紧邻的上一轮。
     # 中间断档（APP 停了几轮后又起来、或设备整轮没采到）说明"上一轮根本没有该 APP"，
     # 不属于重启 —— 停掉那几轮已经由「APP 未启动」告警覆盖，这里不能再补一条"重启"。
+    #
+    # 时间有效性校验：反推出的启动时刻必须落在上一轮采样与本轮采样之间。
+    # 反推时间明显偏早（例如算出 11-26，而本轮已是 12-04）说明 run_time 与 pid
+    # 对不上（pidof 采到短命同名进程），不是真重启，直接不推送。
     QUERY_ROUND_APP_RESTARTS = """
         SELECT t.collect_time,
                t.app_name,
@@ -507,6 +532,7 @@ class DatabaseOperations:
             SELECT collect_time, round, app_name, pid, run_time,
                    LAG(pid) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_pid,
                    LAG(run_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_run_time,
+                   LAG(collect_time) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_collect_time,
                    LAG(round) OVER (PARTITION BY app_name ORDER BY collect_time) AS prev_round
             FROM app_monitor
             WHERE pid IS NOT NULL AND pid != ''
@@ -518,8 +544,16 @@ class DatabaseOperations:
                OR (t.run_time IS NOT NULL AND t.run_time != ''
                    AND t.prev_run_time IS NOT NULL AND t.prev_run_time != ''
                    AND CAST(t.run_time AS INTEGER) < CAST(t.prev_run_time AS INTEGER)))
+          AND t.run_time IS NOT NULL
+          AND TRIM(t.run_time) <> ''
+          AND CAST(t.run_time AS INTEGER) > 0
+          AND datetime(CAST(strftime('%s', t.collect_time) AS INTEGER)
+                       - CAST(t.run_time AS INTEGER), 'unixepoch')
+              BETWEEN datetime(CAST(strftime('%s', t.prev_collect_time) AS INTEGER)
+                               - {tol}, 'unixepoch')
+                  AND t.collect_time
         ORDER BY t.app_name ASC, t.collect_time ASC
-    """
+    """.format(tol=APP_RESTART_TIME_TOLERANCE_SECONDS)
     # 本轮该设备的采集时间（APP 未启动告警的时间点）。
     # 同时可用来判断"本轮有没有采到数据"：返回 NULL 表示该设备本轮无任何 APP 记录。
     QUERY_ROUND_COLLECT_TIME = """
